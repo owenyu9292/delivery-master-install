@@ -71,3 +71,4 @@ assert.deepEqual((await store.resetAll()).clearedCount, 3);
 assert.deepEqual(await store.listDates(), []);
 await driver.close();
 console.log("SQLiteDayStore tests passed");
+await import("./run-sqlite-retry-tests");

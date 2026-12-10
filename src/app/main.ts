@@ -1,7 +1,7 @@
 import { applyMissingCleanupCorrection, hasMissingCleanupFinish } from "../domain/cleanupCorrection";
-import { buildStatsModel, validStatsDate } from "../analytics/statistics";
+import { buildStatsModel, validStatsDate, shiftStatsDate, formatStatsDate, type StatsDay } from "../analytics/statistics";
 import { renderStatistics } from "../ui/statisticsView";
-import { DEFAULT_HANDLING_MINUTES, HANDLING_TITLE, findHandlingEvent, isHandlingEvent, readHandlingMinutes, setHandlingMinutes } from "../domain/handlingTime";
+import { DEFAULT_HANDLING_MINUTES, HANDLING_TITLE, findHandlingEvent, isHandlingEvent, isAutomaticHandlingEvent, readHandlingMinutes, setHandlingMinutes, syncAutomaticHandling } from "../domain/handlingTime";
 import { applyCompletedZoneEdit } from "../domain/zoneEdit";
 import { applyLinkedEventTime } from "../domain/timeLinks";
 import { applyAutomaticCleanup } from "../domain/autoCleanup";
@@ -151,7 +151,12 @@ async function boot(): Promise<void> {
 
 function renderLoadRecovery(error: unknown): void {
   root.innerHTML = `<main class="shell"><h1>기록을 불러오지 못했습니다</h1><p>기존 자료는 초기화하지 않았습니다.</p><p role="alert">${escapeHtml(error instanceof Error ? error.message : "저장소 연결을 확인하세요.")}</p><button id="retry-load">다시 불러오기</button><button id="recover-export">현재 자료 보관</button><button id="recover-import">백업으로 복구</button></main>`;
-  root.querySelector("#retry-load")?.addEventListener("click", () => void boot());
+  root.querySelector("#retry-load")?.addEventListener("click", async () => {
+    if (actionInProgress) return;
+    actionInProgress = true;
+    root.querySelectorAll<HTMLButtonElement>("button").forEach(button => { button.disabled = true; });
+    try { await boot(); } finally { actionInProgress = false; }
+  });
   for (const id of ["recover-export", "recover-import"]) {
     root.querySelector<HTMLButtonElement>("#" + id)?.addEventListener("click", async () => {
       if (actionInProgress) return;
@@ -452,7 +457,7 @@ function renderWeeklyStats(history: DayRecord[]): string {
       <button class="secondary" data-action="stats-week-next" aria-label="다음 주" title="다음 주" ${statsWeekOffset >= 0 ? "disabled" : ""}>&#8594;</button>
     </div>
     ${renderStatistics(model)}
-    ${renderWeekDayCards(history, range.start, range.end)}
+    ${renderWeekDayCards(history, range.start, range.end, model.days)}
   `;
 }
 
@@ -467,36 +472,45 @@ function renderMonthlyStats(history: DayRecord[]): string {
       <button class="secondary" data-action="stats-month-next" aria-label="다음 달" title="다음 달" ${statsMonthOffset >= 0 ? "disabled" : ""}>&#8594;</button>
     </div>
     ${renderStatistics(model)}
-    ${renderMonthDayCards(history, range.start, range.end)}
+    ${renderMonthDayCards(history, range.start, range.end, model.days)}
   `;
 }
 
 function renderDateStats(history: DayRecord[]): string {
   const selected = history.find((dayRecord) => dayRecord.date === statsSelectedDate);
   const calculation = selected ? calculateDay(selected) : undefined;
+  const selectedStats = selected && statsSelectedDate <= todayKey()
+    ? buildStatsModel([selected], "week", statsSelectedDate, statsSelectedDate, todayKey()) : undefined;
 
   return `
     <div class="date-search-row">
       <label>날짜 선택<input id="stats-date-input" type="date" value="${statsSelectedDate}"></label>
       <button class="secondary" data-action="stats-date-today">오늘</button>
     </div>
+    <div class="period-nav date-nav">
+      <button class="secondary" data-action="stats-date-prev" aria-label="이전 날짜" title="이전 날짜">${fieldIcon("previous")}</button>
+      <strong class="selected-date-label">${formatStatsDate(statsSelectedDate)}</strong>
+      <button class="secondary" data-action="stats-date-next" aria-label="다음 날짜" title="다음 날짜" ${statsSelectedDate >= todayKey() ? "disabled" : ""}>${fieldIcon("next")}</button>
+    </div>
     ${selected && calculation
       ? `
         <div class="date-result">
           <h3>${formatKoreanDateLabel(selected.date)}</h3>
           <div class="summary">
-            <span>총 ${calculation.totals.totalCount}개</span>
+            <span>배송 ${calculation.totals.deliveredCount}개</span>
             <span>배송 ${formatMin(calculation.totals.deliveryMinutes)}</span>
-            <span>효율 ${formatEff(calculation.totals.efficiencyPerHour)}</span>
+            <span>효율 ${formatEff(selectedStats?.days[0]?.rate)}</span>
           </div>
+          ${selectedStats?.issues.length ? `<p class="analysis-notice">${escapeHtml([...new Set(selectedStats.issues.map(issue => issue.label))].join(" · "))}</p>` : ""}
+          ${selected.status !== "closed" ? `<p class="analysis-notice">진행 중 · 마감 통계에서 제외</p>` : ""}
           <h3>로그</h3>
           <div class="timeline-log compact">
             ${buildLogEntriesForDay(selected, calculation).map((entry) => `
               <article class="timeline-entry ${entry.kind}">
                 <div>
-                  <strong>${entry.title}</strong>
-                  <time>${entry.time}</time>
-                  ${entry.detail ? `<p>${entry.detail}</p>` : ""}
+                  <strong>${escapeHtml(entry.title)}</strong>
+                  <time>${escapeHtml(entry.time)}</time>
+                  ${entry.detail ? `<p>${escapeHtml(entry.detail)}</p>` : ""}
                 </div>
               </article>
             `).join("")}
@@ -701,16 +715,16 @@ function renderWeekdayAverage(days: DayRecord[]): string {
   `;
 }
 
-function renderWeekDayCards(history: DayRecord[], start: Date, end: Date): string {
+function renderWeekDayCards(history: DayRecord[], start: Date, end: Date, days: StatsDay[]): string {
   const dates = getDateKeysInRange(start, end);
   return `
     <div class="period-day-list">
-      ${dates.map((date) => renderDayStatsCard(date, history.find((dayRecord) => dayRecord.date === date))).join("")}
+      ${dates.map((date) => renderDayStatsCard(date, history.find((dayRecord) => dayRecord.date === date), days.find(day => day.date === date))).join("")}
     </div>
   `;
 }
 
-function renderMonthDayCards(history: DayRecord[], start: Date, end: Date): string {
+function renderMonthDayCards(history: DayRecord[], start: Date, end: Date, days: StatsDay[]): string {
   const today = todayKey();
   const dates = getDateKeysInRange(start, end).filter((date) =>
     date <= today || history.some((dayRecord) => dayRecord.date === date),
@@ -719,37 +733,24 @@ function renderMonthDayCards(history: DayRecord[], start: Date, end: Date): stri
 
   return `
     <div class="period-day-list">
-      ${dates.map((date) => renderDayStatsCard(date, history.find((dayRecord) => dayRecord.date === date))).join("")}
+      ${dates.map((date) => renderDayStatsCard(date, history.find((dayRecord) => dayRecord.date === date), days.find(day => day.date === date))).join("")}
     </div>
   `;
 }
 
-function renderDayStatsCard(date: string, dayRecord?: DayRecord): string {
-  if (!dayRecord) {
-    const detail = isVirtualRegularHoliday(date) ? "정기휴무" : "데이터 없음";
-    return `
-      <article>
-        <strong>${formatShortDate(date)}</strong>
-        <span>${detail}</span>
-      </article>
-    `;
-  }
-  const calculation = calculateDay(dayRecord);
-  const total = calculation.totals.deliveredCount;
-  const detail = total > 0
-    ? `${total}개 · ${formatEff(calculation.totals.efficiencyPerHour)}`
-    : statusLabel(dayRecord.status);
-
-  return `
-    <article>
-      <strong>${formatShortDate(date)}</strong>
-      <span>${detail}</span>
-    </article>
-  `;
+function renderDayStatsCard(date: string, dayRecord?: DayRecord, stats?: StatsDay): string {
+  const future = date > todayKey();
+  const detail = future ? "예정 · 집계 제외" : stats
+    ? `${stats.quantity}개 · ${formatEff(stats.rate)}${stats.auto ? " · 자동 보정 포함" : ""}`
+    : dayRecord ? `${statusLabel(dayRecord.status)} · ${dayRecord.status === "closed" ? "집계 제외 · 기록 확인" : "마감 전"}`
+    : isVirtualRegularHoliday(date) ? "정기휴무" : "데이터 없음";
+  return `<button class="day-stats-open" data-action="stats-open-date" data-date="${date}" ${future ? "disabled" : ""}>
+    <strong>${formatStatsDate(date,true)}</strong><span>${detail}</span>${fieldIcon("next")}
+  </button>`;
 }
 
 function renderMissingDateState(date: string): string {
-  if (!isVirtualRegularHoliday(date)) return `<p class="empty-state">${date} 기록이 없습니다.</p>`;
+  if (!isVirtualRegularHoliday(date)) return `<p class="empty-state">${formatStatsDate(date)} 기록이 없습니다.</p>`;
 
   return `
     <div class="holiday-state">
@@ -778,7 +779,7 @@ function renderBackupSettingsTab(): string {
         </article>
         <article>
           <strong>자동저장</strong>
-          <p>입력 후 IndexedDB에 저장됩니다. 위험 작업 전에는 별도 백업을 만듭니다.</p>
+          <p>입력 후 ${Capacitor.isNativePlatform() ? "앱 내부 SQLite" : "브라우저 IndexedDB"}에 저장됩니다. 위험 작업 전에는 별도 백업을 만듭니다.</p>
         </article>
       </div>
       <div class="row-actions">
@@ -1123,9 +1124,9 @@ function renderLogEntry(entry: LogViewEntry): string {
     <article class="timeline-entry ${entry.kind}${editing ? " editing" : ""}">
       <div class="timeline-entry-head">
         <div class="timeline-entry-copy">
-          <strong>${entry.title}</strong>
-          <time>${entry.time}</time>
-          ${entry.detail ? `<p>${entry.detail}</p>` : ""}
+          <strong>${escapeHtml(entry.title)}</strong>
+          <time>${escapeHtml(entry.time)}</time>
+          ${entry.detail ? `<p>${escapeHtml(entry.detail)}</p>` : ""}
         </div>
         ${entry.editable && entry.eventId ? `
           <button class="timeline-edit-btn${editing ? " active" : ""}" data-action="${editing ? "close-log-edit" : "open-log-edit"}" data-event="${escapeAttribute(entry.eventId)}" title="로그 직접 수정" aria-label="로그 직접 수정">&#9998;</button>
@@ -1666,7 +1667,7 @@ function renderHandlingControl(zoneId: string, countInputId: string): string {
         <button class="secondary" data-action="save-handling" data-zone="${escapeAttribute(zoneId)}" data-count-input="${countInputId}">${event ? "수정" : "기록"}</button>
         ${event && minutes > 0 ? `<button class="secondary" data-action="cancel-handling" data-zone="${escapeAttribute(zoneId)}" data-count-input="${countInputId}">취소</button>` : ""}
       </div>
-      <p class="handling-status" role="status">${event ? minutes > 0 ? `별도 작업 ${minutes}분 적용됨` : "별도 작업 미적용" : "별도 작업 미기록"}</p>
+      <p class="handling-status" role="status">${event ? minutes > 0 ? `별도 작업 ${minutes}분 ${isAutomaticHandlingEvent(event) ? "자동 적용됨" : "적용됨"}` : "별도 작업 미적용" : "별도 작업 미기록"}</p>
     </div>
   `;
 }
@@ -2065,6 +2066,7 @@ async function handleAction(button: HTMLButtonElement): Promise<void> {
       statsSelectedDate = date;
       activeStatsTab = "date";
       render();
+      root.querySelector(".date-search-row")?.scrollIntoView({ block: "start" });
     }
     return;
   }
@@ -2089,6 +2091,13 @@ async function handleAction(button: HTMLButtonElement): Promise<void> {
 
   if (action === "stats-date-today") {
     statsSelectedDate = todayKey();
+    render();
+    return;
+  }
+
+  if (action === "stats-date-prev" || action === "stats-date-next") {
+    const next = shiftStatsDate(statsSelectedDate, action === "stats-date-prev" ? -1 : 1);
+    if (validStatsDate(next) && (action === "stats-date-prev" || next <= todayKey())) statsSelectedDate = next;
     render();
     return;
   }
@@ -2405,6 +2414,7 @@ function addZoneStart(zoneId: string): void {
   });
   linkLatestEvent(zoneId, "zone_start", "startEventId");
   currentDay.status = "active";
+  currentDay = syncAutomaticHandling(currentDay, zoneId);
 }
 
 function addExtraZone(kind: "alt" | "custom", requestedName?: string): void {
@@ -2453,7 +2463,7 @@ function skipZone(zoneId: string): void {
 
 function canCancelEmptyStartedExtraZone(zoneId: string): boolean {
   if (!currentDay || !isExtraZone(zoneId) || hasZoneEnded(zoneId)) return false;
-  const zoneEvents = currentDay.timeline.filter((event) => event.zoneId === zoneId);
+  const zoneEvents = currentDay.timeline.filter((event) => event.zoneId === zoneId && !isAutomaticHandlingEvent(event));
   if (zoneEvents.length !== 1 || zoneEvents[0]?.type !== "zone_start") return false;
   return !currentDay.timeline.some((event) => {
     const payload = event.payload as { sourceZoneId?: unknown } | undefined;
@@ -4605,7 +4615,7 @@ function bindStatsDateInput(): void {
   const input = root.querySelector<HTMLInputElement>("#stats-date-input");
   if (!input) return;
   input.addEventListener("change", () => {
-    if (!input.value) return;
+    if (!validStatsDate(input.value)) return;
     statsSelectedDate = input.value;
     render();
   });
@@ -4815,6 +4825,7 @@ async function handleRouteAction(action: string, zoneId?: string): Promise<boole
   }
   routeSheet = null;
   pendingQuantityRisk = null;
+  if (id) currentDay = syncAutomaticHandling(currentDay, id);
   await saveAndRender();
   if (rawCount !== undefined && workZone && workZone.id === id) {
     const updated = currentDay.zones.find(z => z.id === id)!;

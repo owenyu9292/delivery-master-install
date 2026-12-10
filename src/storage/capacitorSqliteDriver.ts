@@ -8,23 +8,33 @@ import type { SqliteDriver, SqliteRow, SqliteValue } from "./sqliteDriver";
 export interface CapacitorSqliteDriverOptions {
   database?: string;
   version?: number;
+  connection?: Pick<SQLiteConnection, "isConnection" | "retrieveConnection" | "createConnection" | "closeConnection">;
 }
 
 export class CapacitorSqliteDriver implements SqliteDriver {
   private readonly database: string;
   private readonly version: number;
-  private readonly connection = new SQLiteConnection(CapacitorSQLite);
+  private readonly connection: NonNullable<CapacitorSqliteDriverOptions["connection"]>;
   private db: ISQLiteDBConnection | null = null;
+  private opening: Promise<void> | null = null;
 
   constructor(options: CapacitorSqliteDriverOptions = {}) {
     this.database = options.database ?? "delivery-master";
     this.version = options.version ?? 1;
+    this.connection = options.connection ?? new SQLiteConnection(CapacitorSQLite);
   }
 
-  async open(): Promise<void> {
-    if (this.db) return;
+  open(): Promise<void> {
+    if (this.db) return Promise.resolve();
+    if (!this.opening) {
+      this.opening = this.openConnection().finally(() => { this.opening = null; });
+    }
+    return this.opening;
+  }
+
+  private async openConnection(): Promise<void> {
     const existing = await this.connection.isConnection(this.database, false);
-    this.db = existing.result
+    const db = existing.result
       ? await this.connection.retrieveConnection(this.database, false)
       : await this.connection.createConnection(
           this.database,
@@ -33,10 +43,11 @@ export class CapacitorSqliteDriver implements SqliteDriver {
           this.version,
           false,
         );
-    const openState = await this.db.isDBOpen();
+    const openState = await db.isDBOpen();
     if (!openState.result) {
-      await this.db.open();
+      await db.open();
     }
+    this.db = db;
   }
 
   async beginTransaction(): Promise<void> {

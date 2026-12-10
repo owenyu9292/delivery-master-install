@@ -6,8 +6,10 @@ import { createServer } from "node:http";
 import { spawn } from "node:child_process";
 import { build } from "esbuild";
 import { runSafetyChecks } from "./browser-safety-cases.mjs";
+import { testDownloads } from "./browser-test-downloads.mjs";
 
 const output = await mkdtemp(join(tmpdir(), "delivery-handling-"));
+const downloads = testDownloads(output);
 await cp("public", join(output, "web"), { recursive: true });
 await mkdir(join(output, "web/assets"), { recursive: true });
 await build({ entryPoints: ["src/app/main.ts"], bundle: true, format: "esm", target: "es2022", outfile: join(output, "web/assets/app.js"),
@@ -60,6 +62,7 @@ try {
     if (r.exceptionDetails) throw Error(JSON.stringify(r.exceptionDetails));
     return r.result.value;
   };
+  await downloads.configure(send);
   const until = async expression => {
     for (let n = 0; n < 80; n++) { if (await ev(expression)) return; await pause(80); }
     throw Error("Timed out: " + expression + " / " + await ev("document.body.innerText") + " / errors:" + JSON.stringify(errors));
@@ -214,4 +217,5 @@ try {
   }
   if (chrome.exitCode === null) chrome.kill();
   await new Promise(resolve => server.close(resolve));
+  await downloads.cleanup();
 }

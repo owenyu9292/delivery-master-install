@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { buildStatsModel, validStatsDate, shiftStatsDate } from "../src/analytics/statistics";
+import { buildStatsModel, validStatsDate, shiftStatsDate, formatStatsDate } from "../src/analytics/statistics";
 import { renderStatistics } from "../src/ui/statisticsView";
 import type { DayRecord, TimelineEvent } from "../src/domain/types";
 
@@ -85,5 +85,44 @@ test("calendar edges, precision rounding and known expected positive/negative ca
   const week=buildStatsModel([],"week","2026-09-06","2026-09-12","2026-09-09");assert.equal(week.previousEnd,"2026-09-02");
   const a=fixture(),b=fixture("2026-09-08");b.timeline[0]!.payload={total:101};const m=model([a,b]);assert.equal(m.current.scan,0);assert.equal(m.current.scanAbsolute,2);
   m.current.startClock=539.8;m.current.parts.drive=59.8;const html=renderStatistics(m);assert(html.includes("09:00"));assert(!html.includes("0시간 60분"));
+});
+test("date weekdays stay correct across leap day, year boundary and device timezones",()=>{
+  const before=process.env.TZ;
+  try {
+    for(const timezone of ["Asia/Seoul","America/Los_Angeles","Pacific/Honolulu"]){
+      process.env.TZ=timezone;
+      assert.equal(formatStatsDate("2024-02-29"),"2024-02-29 (목)");
+      assert.equal(formatStatsDate("2026-12-31"),"2026-12-31 (목)");
+      assert.equal(formatStatsDate("2027-01-01"),"2027-01-01 (금)");
+      assert.equal(formatStatsDate("2026-09-06",true),"09/06 (일)");
+      assert.equal(formatStatsDate("2026-02-30"),"2026-02-30");
+    }
+  } finally { if(before===undefined)delete process.env.TZ;else process.env.TZ=before; }
+});
+test("weekday average uses actual closed days including zero, not empty or pending days",()=>{
+  const zero=fixture("2026-09-09",0);zero.timeline[0]!.payload={total:0};
+  const active=fixture("2026-09-07",500);active.status="active";
+  const m=model([fixture("2026-09-01",100),fixture("2026-09-08",300),fixture("2026-09-02",200),zero,active]);
+  assert.equal(m.weekdays.find(w=>w.label==="화")!.stats.dailyAverage,200);
+  assert.equal(m.weekdays.find(w=>w.label==="수")!.stats.dailyAverage,100);
+  assert.equal(m.weekdays.find(w=>w.label==="일")!.stats.dailyAverage,undefined);
+  assert.equal(m.weekdays.find(w=>w.label==="월")!.stats.days,0);
+  assert.equal(m.current.days,4);assert.equal(m.current.quantity,600);
+  const html=renderStatistics(m);
+  assert(html.includes("200개/일"));assert(html.includes("2026-09-08 (화)"));
+  assert(html.includes('data-date="2026-09-08"'));assert(html.includes('data-date="2026-09-09"'));
+});
+test("automatic handling is visible as estimated time, manual change and cancel remove that estimate flag",()=>{
+  const d=fixture();
+  d.timeline.push({...d.timeline[0]!,id:"handling",type:"incident",zoneId:"visit",payload:{kind:"handling_time",minutes:30,automaticHandling:true}});
+  assert.equal(model([d]).current.autoDays,1);assert.equal(model([d]).current.parts.handling,30);
+  d.timeline.at(-1)!.payload!.automaticHandling=false;assert.equal(model([d]).current.autoDays,0);
+  d.timeline.at(-1)!.payload={kind:"handling_time",minutes:0,automaticHandling:true};assert.equal(model([d]).current.autoDays,0);
+});
+test("weekly labels include weekday and partial year-boundary comparison retains exact range",()=>{
+  const m=buildStatsModel([],"week","2026-12-27","2027-01-02","2027-01-01");
+  assert.equal(m.previousStart,"2026-12-20");assert.equal(m.previousEnd,"2026-12-25");
+  assert.equal(m.trend.at(-1)!.label,"12/27 (일)");
+  const html=renderStatistics(m);assert(html.includes("2027-01-01 (금)"));assert(html.includes("2026-12-25 (금)"));
 });
 console.log(`Statistics: ${checks} groups + 600 mutation combinations passed`);

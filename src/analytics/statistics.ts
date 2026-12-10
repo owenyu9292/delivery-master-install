@@ -43,6 +43,11 @@ const emptyParts = (): Record<TimeKey, number> => ({drive:0,movement:0,sorting:0
 export function validStatsDate(date: string): boolean {
   return /^\d{4}-\d{2}-\d{2}$/.test(date) && Number.isFinite(Date.parse(date+"T00:00:00Z")) && new Date(date+"T00:00:00Z").toISOString().slice(0,10) === date;
 }
+export function formatStatsDate(date: string, short = false): string {
+  if (!validStatsDate(date)) return date;
+  const weekday = ["일", "월", "화", "수", "목", "금", "토"][new Date(date + "T00:00:00Z").getUTCDay()];
+  return `${short ? date.slice(5).replace("-", "/") : date} (${weekday})`;
+}
 export function shiftStatsDate(date: string, amount: number): string {
   return new Date(Date.parse(date+"T00:00:00Z")+amount*86400000).toISOString().slice(0,10);
 }
@@ -115,7 +120,8 @@ function inspect(history: readonly DayRecord[],today: string): {days:StatsDay[];
     const expected=nonnegative(expectedRaw)&&Number.isSafeInteger(expectedRaw)?expectedRaw:undefined;
     if(expected===undefined)add("expected","예상 수량 없음 · 스캔차 제외");
     const inferred=record.zones.some(z=>record.timeline.some(e=>e.zoneId===z.id&&e.type==="zone_end")&&!record.timeline.some(e=>e.zoneId===z.id&&e.type==="delivery_start"));
-    const auto=inferred||record.timeline.some(e=>payload(e).autoCleanup===true||payload(e).autoCorrected===true);
+    const auto=inferred||record.timeline.some(e=>payload(e).autoCleanup===true||payload(e).autoCorrected===true
+      || payload(e).automaticHandling===true && Number(payload(e).minutes)>0);
     if(auto)add("auto","자동 보정 시간 포함");
     let reliable=record.timeline.every(e=>Number.isFinite(Date.parse(e.at))) && validateTimeAxis(record).length===0;
     if(!reliable)add("time","시간 순서 확인 · 효율 제외");
@@ -218,7 +224,7 @@ export function buildStatsModel(history:readonly DayRecord[],mode:StatsMode,star
   let trendRange={start,end};
   for(let i=0;i<6;i++){
     const cutoff=trendRange.end>today?today:trendRange.end;
-    trend.unshift({start:trendRange.start,end:cutoff,label:mode==="month"?trendRange.start.slice(2,7):trendRange.start.slice(5).replace("-","/"),stats:summarizeStats(inRange(trendRange.start,cutoff))});
+    trend.unshift({start:trendRange.start,end:cutoff,label:mode==="month"?trendRange.start.slice(2,7):formatStatsDate(trendRange.start,true),stats:summarizeStats(inRange(trendRange.start,cutoff))});
     trendRange=priorRange(trendRange.start,trendRange.end,mode);
   }
   const miju=days.flatMap(d=>d.visits).filter(v=>v.kind==="miju"),known=miju.filter(v=>v.a!==undefined);

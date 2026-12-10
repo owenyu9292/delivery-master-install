@@ -14,14 +14,17 @@ import { runReportChecks } from "./browser-report-cases.mjs";
 import { runKeyboardChecks } from "./browser-keyboard-cases.mjs";
 import { runBasicAudit } from "./browser-basic-audit.mjs";
 import { runInputSurfaces } from "./browser-input-surfaces.mjs";
+import { runAutomaticHandlingChecks } from "./browser-automatic-handling.mjs";
+import { testDownloads } from "./browser-test-downloads.mjs";
 
 const output = await mkdtemp(join(tmpdir(), "delivery-field-v37-"));
+const downloads = testDownloads(output);
 await cp("public", join(output, "web"), { recursive: true });
 await mkdir(join(output, "web/assets"), { recursive: true });
 await build({ entryPoints: ["src/app/main.ts"], bundle: true, format: "esm", target: "es2022", outfile: join(output, "web/assets/app.js"),
   plugins: [{ name: "isolated-safety-injection", setup(plugin) {
     plugin.onLoad({ filter: /src[\\/]app[\\/]main\.ts$/ }, async args => ({ loader: "ts", contents: (await readFile(args.path, "utf8"))
-      .replace("const { store, platform } = runtime;", "const { store, platform } = runtime; (window as any).__deliverySafety = { runtime, back: handleAppBack };")
+      .replace("const { store, platform } = runtime;", "const { store, platform } = runtime; (window as any).__deliverySafety = { runtime, back: handleAppBack, boot };")
       .replace("nativeInsets: Capacitor.isNativePlatform()", process.env.NATIVE_LAYOUT === "1" ? "nativeInsets: true" : "nativeInsets: Capacitor.isNativePlatform()") }));
   } }] });
 const mime = { ".html": "text/html; charset=utf-8", ".js": "text/javascript; charset=utf-8", ".css": "text/css; charset=utf-8", ".svg": "image/svg+xml", ".webmanifest": "application/manifest+json" };
@@ -79,12 +82,13 @@ try {
     if (r.exceptionDetails) throw Error(JSON.stringify(r.exceptionDetails));
     return r.result.value;
   };
+  await downloads.configure(send);
   const until = async expression => {
     for (let n = 0; n < 80; n++) { if (await ev(expression)) return; await pause(80); }
     throw Error("Timed out: " + expression + " / " + await ev("document.body.innerText") + " / errors:" + JSON.stringify(errors));
   };
   const click = async selector => {
-    await ev(`(()=>{const e=document.querySelector(${JSON.stringify(selector)});if(!e)return;for(let p=e.parentElement;p;p=p.parentElement){if(p.tagName==="DETAILS"&&!p.open)p.querySelector("summary")?.click();}})()`);
+    await ev(`(()=>{const e=document.querySelector(${JSON.stringify(selector)});if(!e)return;for(let p=e.parentElement;p;p=p.parentElement){if(p.tagName==="DETAILS"&&!p.open){const s=p.querySelector(":scope > summary");if(!s?.contains(e))s?.click();}}})()`);
     const pt = await ev(`(()=>{const e=document.querySelector(${JSON.stringify(selector)});if(!e)throw Error('Missing '+${JSON.stringify(selector)});e.scrollIntoView({block:'center'});const r=e.getBoundingClientRect();return{x:r.x+r.width/2,y:r.y+r.height/2}})()`);
     await send("Input.dispatchMouseEvent", { type: "mousePressed", button: "left", clickCount: 1, ...pt });
     await send("Input.dispatchMouseEvent", { type: "mouseReleased", button: "left", clickCount: 1, ...pt });
@@ -312,6 +316,7 @@ await seed(newDay());await clock(10,0);
   checks.push("150percent text at360 has no horizontal overflow or clipped navigation");
   }
   if (!process.env.STATS_ONLY && !process.env.UI_ONLY) {
+    await runAutomaticHandlingChecks({ev,send,seed,fixture,read,click,input,tab,until,pause,shot,checks,date,clock,choose});
     await runTimeChecks({ev,send,seed,fixture,read,click,input,tab,until,pause,shot,checks,date,clock});
     await runCorrectionParity({ev,seed,fixture,read,click,input,tab,until,pause,checks,date});
   }
@@ -341,4 +346,5 @@ await seed(newDay());await clock(10,0);
   }
   if (chrome.exitCode === null) chrome.kill();
   await new Promise(resolve => server.close(resolve));
+  await downloads.cleanup();
 }

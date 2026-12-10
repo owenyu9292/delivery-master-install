@@ -108,5 +108,15 @@ export async function runBasicAudit({ev,send,seed,fixture,read,click,input,tab,u
   for(const n of [1,2,3])assert.equal(await ev('document.querySelector("#miju-'+n+'-count").value'),"");
   assert.equal(await ev('document.querySelector("#miju-total-count").value'),"90");
   checks.push("successful checkpoint clear empties only buildings; cumulative90 draft survives clear and reload");
+  await seed(fixture(true));
+  const recoveryBefore=await read();
+  await ev('window.__auditGet=window.__deliverySafety.runtime.store.getDay.bind(window.__deliverySafety.runtime.store);window.__deliverySafety.runtime.store.getDay=async()=>{throw Error("AUDIT_INITIAL_READ")};window.__deliverySafety.boot()');
+  await until('!!document.querySelector("#retry-load")');
+  await ev('window.__auditReads=0;window.__deliverySafety.runtime.store.getDay=async(...args)=>{window.__auditReads++;await new Promise(r=>setTimeout(r,200));return window.__auditGet(...args)};const b=document.querySelector("#retry-load");b.click();b.click()');
+  assert.equal(await ev('document.querySelector("#retry-load")?.disabled'),true);
+  await until('!!document.querySelector(".tabbar")');
+  assert.deepEqual(await read(),recoveryBefore);
+  assert.equal(await ev('window.__auditReads'),2,'one today load and one history load, not duplicate boot attempts');
+  checks.push("failed boot can retry with double tap serialized; real recovery button restores original day without clearing records");
   await seed(fixture());
 }

@@ -151,7 +151,10 @@ export class SqliteDayStore implements DayStore {
           updated_at TEXT NOT NULL,
           schema_version INTEGER NOT NULL
         )`,
-      ));
+      )).catch((error) => {
+        this.ready = null;
+        throw error;
+      });
     }
     return this.ready;
   }

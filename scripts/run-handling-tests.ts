@@ -6,6 +6,7 @@ import {
   isHandlingEvent,
   readHandlingMinutes,
   setHandlingMinutes,
+  syncAutomaticHandling,
 } from "../src/domain/handlingTime";
 import type { DayRecord, TimelineEvent } from "../src/domain/types";
 import {
@@ -204,4 +205,59 @@ assertPhoneInstallBackup(decoded);
 assert.equal(readHandlingMinutes(findHandlingEvent(decoded.days[0], "hils-zone")), 30);
 assert.equal(decoded.days[0].timeline.filter((event) => isHandlingEvent(event)).length, 1);
 
-console.log("handling tests passed");
+const completedHils = makeDay({ zones: ["hils-zone"] });
+const activeHils: DayRecord = {
+  ...completedHils,
+  timeline: completedHils.timeline.filter(event => event.type !== "zone_end" && event.type !== "day_close"),
+};
+const activeJson = JSON.stringify(activeHils);
+const automatic = syncAutomaticHandling(activeHils, "hils-zone");
+const automaticEvent = findHandlingEvent(automatic, "hils-zone")!;
+assert.equal(automaticEvent.payload?.automaticHandling, true);
+assert.equal(automaticEvent.payload?.minutes, 30);
+assert.equal(automaticEvent.at, TIMES.start);
+assert.equal(JSON.stringify(activeHils), activeJson);
+assert.equal(syncAutomaticHandling(automatic, "hils-zone"), automatic);
+assert.equal(syncAutomaticHandling(completedHils, "hils-zone"), completedHils, "completed history must not be backfilled");
+assert.equal(syncAutomaticHandling({ ...activeHils, status: "closed" }, "hils-zone").timeline.length, activeHils.timeline.length);
+assert.equal(syncAutomaticHandling(activeHils, "missing"), activeHils);
+const pending = { ...activeHils, timeline: [] };
+assert.equal(syncAutomaticHandling(pending, "hils-zone"), pending);
+
+const identity = (day: DayRecord, kind: "hils" | "alt" | "miju" | "custom"): DayRecord => ({
+  ...day, zones: day.zones.map(zone => ({ ...zone, kind })),
+});
+for (const kind of ["alt", "miju", "custom"] as const) {
+  const notHils = identity(activeHils, kind);
+  assert.equal(syncAutomaticHandling(notHils, "hils-zone"), notHils, "explicit kind wins over a hils-looking name/id");
+  const away = syncAutomaticHandling(identity(automatic, kind), "hils-zone");
+  assert.equal(readHandlingMinutes(findHandlingEvent(away, "hils-zone")), 0);
+  const back = syncAutomaticHandling(identity(away, "hils"), "hils-zone");
+  assert.equal(findHandlingEvent(back, "hils-zone")?.id, automaticEvent.id);
+  assert.equal(readHandlingMinutes(findHandlingEvent(back, "hils-zone")), 30);
+  assert.equal(handlingEvents(back).length, 1);
+}
+for (const minutes of [0, 15, 30, 45, 999]) {
+  const manual = setHandlingMinutes(automatic, { zoneId: "hils-zone", minutes });
+  assert.equal(findHandlingEvent(manual, "hils-zone")?.payload?.automaticHandling, false);
+  assert.equal(syncAutomaticHandling(manual, "hils-zone"), manual);
+  const toggled = syncAutomaticHandling(identity(manual, "alt"), "hils-zone");
+  assert.equal(readHandlingMinutes(findHandlingEvent(toggled, "hils-zone")), minutes, "manual work must not disappear when renaming");
+  assert.equal(readHandlingMinutes(findHandlingEvent(syncAutomaticHandling(identity(toggled, "hils"), "hils-zone"), "hils-zone")), minutes);
+}
+let repeated = automatic;
+for (let i = 0; i < 100; i++) {
+  repeated = syncAutomaticHandling(JSON.parse(JSON.stringify(repeated)) as DayRecord, "hils-zone");
+}
+assert.equal(handlingEvents(repeated).length, 1);
+assert.equal(readHandlingMinutes(findHandlingEvent(repeated, "hils-zone")), 30);
+const done = { ...automatic, timeline: [...automatic.timeline, ...completedHils.timeline.filter(e => e.type === "zone_end" || e.type === "day_close")] };
+assert.equal(calculateDay(done).zones[0].deliveryMinutes, 90);
+assert.equal(calculateDay(done).totals.totalElapsedMinutes, 120);
+assert.equal(calculateDay(done).totals.deliveredCount, 100);
+const short = { ...done, timeline: done.timeline.map(e => e.type === "zone_end" ? { ...e, at: "2026-09-05T09:10:00+09:00" } : e) };
+assert.equal(calculateDay(short).zones[0].deliveryMinutes, 0);
+assert.equal(calculateDay(short).zones[0].efficiencyPerHour, undefined);
+assert(calculateDay(short).warnings.some(warning => warning.code === "delivery_time_under_minute"));
+
+console.log("handling tests passed, including automatic30/manual override/cancel/identity round trips/100 JSON reloads/history unchanged");
