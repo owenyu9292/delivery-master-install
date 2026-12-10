@@ -5,6 +5,7 @@ node_modules/
 .chrome-smoke/
 .chrome-smoke-*/
 dist/
+.release-artifacts/
 current-source/
 review-fold-cover-*.png
 *.log
