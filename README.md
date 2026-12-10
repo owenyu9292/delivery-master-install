@@ -2,7 +2,7 @@
 
 # delivery-master-install
 
-현재 공개판은 [Android v39](https://github.com/owenyu9292/delivery-master-install/releases/tag/v39)입니다. 폰에 USB로 설치한 최종본과 공개 APK의 SHA256이 동일하며 기존 자료 보존을 확인했습니다. 이미 최종 v39를 설치했다면 다시 설치할 필요 없습니다. 배포 결과는 [VERIFICATION_v39.md](VERIFICATION_v39.md), 상세 검수는 [버튼 간격](VERIFICATION_spacing_2026-09-09.md)과 [기본 검수](VERIFICATION_basics_2026-09-09.md)를 확인합니다. PWA 원본은 변경하지 않았습니다.
+현재 공개판은 [Android v40](https://github.com/owenyu9292/delivery-master-install/releases/tag/v40)입니다. 통계 날짜·요일/일평균/날짜 이동, 힐스 반품·선집화·상차 30분 자동 적용, 저장소 재시도를 보강했습니다. 공개 APK의 비로그인 다운로드와 SHA256 일치를 확인했습니다. 폰 설치는 2026-12-11 퇴근 후 USB 연결 대기이며 아직 하지 않았습니다. 배포·부산물 정리 결과는 [VERIFICATION_v40.md](VERIFICATION_v40.md)를 확인합니다. PWA 원본과 실사용 자료는 변경하지 않았습니다.
 
 ## Current Folder Role
 
