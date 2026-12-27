@@ -7,8 +7,8 @@ android {
         applicationId "io.github.owenyu9292.deliverymaster"
         minSdkVersion rootProject.ext.minSdkVersion
         targetSdkVersion rootProject.ext.targetSdkVersion
-        versionCode 13
-        versionName "0.2.39"
+        versionCode 14
+        versionName "0.2.40"
         testInstrumentationRunner "androidx.test.runner.AndroidJUnitRunner"
         aaptOptions {
              // Files and dirs to omit from the packaged assets dir, modified to accommodate modern web apps.
@@ -43,6 +43,25 @@ dependencies {
 }
 
 apply from: 'capacitor.build.gradle'
+
+// A clean checkout has no generated registry. cap copy alone can build a
+// launchable APK whose SQLite bridge is missing.
+def registryFile = file('src/main/assets/capacitor.plugins.json')
+def checkNativePlugins = tasks.register('checkNativePlugins') {
+    doLast {
+        if (!registryFile.isFile()) {
+            throw new GradleException('Missing Capacitor registry. Run npm run build and npx cap sync android.')
+        }
+        def plugins = new groovy.json.JsonSlurper().parse(registryFile)
+        def required = ['@capacitor-community/sqlite', '@capacitor/app', '@capacitor/clipboard',
+                        '@capacitor/filesystem', '@capacitor/share']
+        def missing = required.findAll { name -> !plugins.any { it.pkg == name && it.classpath?.trim() } }
+        if (missing) {
+            throw new GradleException("Run npx cap sync android. Missing native plugins: " + missing.join(', '))
+        }
+    }
+}
+tasks.named('preBuild').configure { dependsOn(checkNativePlugins) }
 
 try {
     def servicesJSON = file('google-services.json')

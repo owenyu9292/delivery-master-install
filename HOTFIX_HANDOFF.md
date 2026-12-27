@@ -1,4 +1,10 @@
-# 2026-12-11 v40 공개 완료 / 폰 USB 업데이트 대기
+# 2026-12-27 설치형 v41 · 이전 리포트 및 마감 누락
+
+- v40에서 v41로 앱 삭제 없이 업데이트했다. [v41 릴리스](https://github.com/owenyu9292/delivery-master-install/releases/tag/v41)와 [설치 안내](downloads/README.md)를 참고한다.
+- 빌드는 npm run build → npx cap sync android → Gradle assembleDebug lintDebug 순서로 한다. 이전 기록의 cap copy만 실행하는 절차는 플러그인 등록이 누락될 수 있으므로 사용하지 않는다.
+- [v41 검수 기록](VERIFICATION_v41.md) 참조. 복원 시에도 추정 마감은 원본 업무 기록에서 다시 계산한다. 추정 시각으로 실제 업무 종료 이벤트를 작성하지 않는다.
+
+## 이전 기록 · 2026-12-11 v40 공개 완료 / 당시 폰 USB 업데이트 대기
 
 - 사용자 추가 지시로 GitHub 배포와 부산물 정리 완료. 소스/APK/태그 `2227ee7`, 기능 수정 `a3ef6b0`, 브랜치 `codex/hils-handling-minutes`. 페이지: https://github.com/owenyu9292/delivery-master-install/releases/tag/v40 .
 - 화면 v40 / Android versionCode13 / 0.2.39. 기존 패키지 ID·서명 유지, 비로그인 다운로드 SHA256 일치 확인. `VERIFICATION_v40.md` 참조.

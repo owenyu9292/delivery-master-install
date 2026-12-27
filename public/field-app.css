@@ -93,6 +93,11 @@ select { appearance: auto; }
 .ratio-fill,.ratio-bar > span { background: #7d97ad; }
 .report { background: var(--canvas); color: var(--ink); border: 1px solid var(--line); white-space: pre-wrap; overflow-wrap: anywhere; }
 .report-document { max-height: none; overflow: visible; white-space: normal; border: 0; border-radius: 0; padding: 0; background: var(--paper); font-variant-numeric: tabular-nums; }
+.report-browser { padding: 8px 16px 14px; border-bottom: 1px solid var(--line); display: grid; gap: 8px; grid-template-columns: minmax(0,1fr); }
+.report-browser select { width: 100%; min-width: 0; min-height: 48px; font-weight: 700; }
+.report-browser > div { display: grid; grid-template-columns: 1fr auto 1fr; gap: 6px; }
+.report-browser button { min-width: 0; min-height: 48px; padding: 8px; word-break: keep-all; white-space: normal; }
+.report-browser button.report-missed { border-left: 4px solid #cb8024; }
 .report-heading { display: flex; align-items: center; flex-wrap: wrap; gap: 10px; padding: 22px 18px 18px; }
 .report-heading>div { flex: 1 1 190px; min-width: 0; }
 .report-heading p { margin: 0 0 6px; font-size: 13px; color: var(--muted); }
@@ -153,6 +158,15 @@ select { appearance: auto; }
 .analysis-section { border-top: 1px solid var(--line); padding: 22px 0; }
 .analysis-row { display: grid; grid-template-columns: minmax(0,1fr) minmax(0,1fr); gap: 4px 10px; padding: 10px 0; }
 .analysis-row strong { text-align: right; overflow-wrap: anywhere; }
+.close-groups details, .missed-close details { border-top: 1px solid var(--line); }
+.close-groups details > summary, .missed-close summary { padding: 12px 0; cursor: pointer; overflow-wrap: anywhere; }
+.close-groups details > summary { display: flex; justify-content: space-between; flex-wrap: wrap; gap: 4px 8px; }
+.close-groups details > summary span::before { content: "▸ "; }
+.close-groups details[open] > summary span::before { content: "▾ "; }
+.close-groups small { color: var(--muted); font-weight: 500; }
+.missed-close { border-left: 4px solid #cb8024; padding-left: 12px; }
+.missed-close label { display: grid; margin-bottom: 12px; gap: 6px; }
+.missed-close input, .missed-close select { min-width: 0; width: 100%; }
 .analysis-row small { grid-column: 1 / -1; color: var(--muted); font-size: 12px; overflow-wrap: anywhere; }
 .analysis-metrics { display: grid; grid-template-columns: repeat(2,minmax(0,1fr)); gap: 12px; }
 .analysis-metrics .analysis-row { display: flex; flex-direction: column; gap: 6px; }

@@ -2,7 +2,11 @@
 
 # delivery-master-install
 
-현재 공개판은 [Android v40](https://github.com/owenyu9292/delivery-master-install/releases/tag/v40)입니다. 통계 날짜·요일/일평균/날짜 이동, 힐스 반품·선집화·상차 30분 자동 적용, 저장소 재시도를 보강했습니다. 공개 APK의 비로그인 다운로드와 SHA256 일치를 확인했습니다. 폰 설치는 2026-12-11 퇴근 후 USB 연결 대기이며 아직 하지 않았습니다. 배포·부산물 정리 결과는 [VERIFICATION_v40.md](VERIFICATION_v40.md)를 확인합니다. PWA 원본과 실사용 자료는 변경하지 않았습니다.
+[Android v41 설치판](https://github.com/owenyu9292/delivery-master-install/releases/tag/v41) · [업데이트 방법](downloads/README.md)
+
+v41은 이전 일일 리포트를 조회하고, 통계에 날짜와 요일을 함께 표시하며, 마감 누락일의 추정 시각과 실제 마감 평균을 구분합니다. [v41 동작 및 검수 기록](VERIFICATION_v41.md)을 참고하세요.
+
+Android 빌드는 `npm run build` 후 `npx cap sync android`로 플러그인 등록 파일을 생성하고 android 폴더에서 `gradlew --offline --no-daemon assembleDebug lintDebug`를 실행합니다. 웹 파일만 복사하면 깨끗한 작업 폴더에서 SQLite 연결이 누락될 수 있습니다.
 
 ## Current Folder Role
 

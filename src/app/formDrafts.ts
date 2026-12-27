@@ -16,7 +16,7 @@ export class FormDrafts {
     if (!key) return;
     const draft: Draft = { ...this.drafts[key] };
     for (const field of root.querySelectorAll<Field>("input,select,textarea")) {
-      if (field.closest(".route-sheet")) continue;
+      if (field.closest(".route-sheet") || field.id==="stats-date-input") continue;
       const selector = this.selector(field);
       if (!selector || (field instanceof HTMLInputElement && field.type === "file")) continue;
       const initial = field instanceof HTMLSelectElement

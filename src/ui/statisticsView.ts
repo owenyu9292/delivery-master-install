@@ -1,10 +1,11 @@
-import { formatStatsDate, type StatsModel, type StatsSummary, type TimeKey } from "../analytics/statistics";
+import { formatStatsDate, shiftStatsDate, type StatsModel, type StatsSummary, type TimeKey } from "../analytics/statistics";
 import { fieldEscape as esc } from "../app/fieldView";
+import type { CloseEstimate, CloseSample } from "../analytics/closing";
 
 const number = (n?: number, digits = 0) => n === undefined || !Number.isFinite(n) ? "-" : n.toLocaleString("ko-KR", { maximumFractionDigits: digits });
 const rate = (s: StatsSummary) => `${number(s.rate, 1)}개/시간`;
 const duration = (n?: number) => n === undefined ? "-" : `${Math.floor(Math.round(n) / 60)}시간 ${Math.round(n) % 60}분`;
-const clock = (n?: number) => n === undefined ? "-" : `${Math.round(n) >= 1440 ? "다음 날 " : ""}${String(Math.floor(Math.round(n) / 60) % 24).padStart(2, "0")}:${String(Math.round(n) % 60).padStart(2, "0")}`;
+export const clock = (n?: number) => n === undefined ? "-" : `${Math.round(n) >= 1440 ? "다음 날 " : ""}${String(Math.floor(Math.round(n) / 60) % 24).padStart(2, "0")}:${String(Math.round(n) % 60).padStart(2, "0")}`;
 function change(now: number | undefined, before: number | undefined, unit: string): string {
   if (now === undefined || before === undefined) return "비교 자료 없음";
   const delta = now - before;
@@ -13,6 +14,51 @@ function change(now: number | undefined, before: number | undefined, unit: strin
 const row = (label: string, value: string, detail = "") => `<div class="analysis-row"><span>${esc(label)}</span><strong>${esc(value)}</strong>${detail ? `<small>${esc(detail)}</small>` : ""}</div>`;
 const groupTable = (groups: {label: string; stats: StatsSummary}[]) => groups.map(({label,stats:s}) => row(label, rate(s), `${s.days}일 · ${number(s.quantity)}개 · 효율 유효 ${s.rateDays}일`)).join("");
 const dateRange = (start: string, end: string) => `${formatStatsDate(start)} ~ ${formatStatsDate(end)}`;
+
+function sampleRows(samples: CloseSample[]) {
+  return samples.map(s=>`<button class="analysis-day-link" data-action="stats-open-date" data-date="${s.date}">
+    ${row(`출발 ${number(s.expected)}개`,clock(s.minute),`${formatStatsDate(s.date)} · 실제 마감`)}
+  </button>`).join("");
+}
+
+export function estimateLabel(m:CloseEstimate) {
+  return m.minute===undefined ? "마감 누락 · 비교 자료 부족" : `추정 마감 ${clock(m.minute)}`;
+}
+
+export function renderEstimate(m:CloseEstimate) {
+  const largeGap=m.samples.some(s=>Math.abs(s.expected-m.expected)*10>m.expected);
+  return `<section class="analysis-section missed-close">
+    <h3>${estimateLabel(m)}</h3>
+    <p>${formatStatsDate(m.date)} · 출발 ${number(m.expected)}개<br>실제 마감 및 배송 실적 통계에서 제외</p>
+    <p>직전 4주 같은 요일 · 실제 마감 기록 ${m.samples.length}일<br>부족한 날만 1년 이내 출발 수량이 가까운 순으로 보완</p>
+    ${largeGap ? '<p>출발 수량이 10% 넘게 다른 날이 포함돼요. 마감 시각은 참고용이에요.</p>' : ''}
+    ${m.samples.length ? `<details><summary>비교한 날짜 보기 · 평균 ${clock(m.average)}</summary>${sampleRows(m.samples)}</details>` : ""}
+    ${m.average!==m.minute ? "<p>평균보다 늦은 마지막 업무 기록에 맞췄어요.</p>" : ""}
+    ${m.review ? `<p>${esc(m.warning || "구역 시각 순서")} 확인 필요 · 추정 마감은 실제 기록을 바꾸지 않아요.</p>` : ""}
+    ${m.incomplete ? `<p>구역 완료 기록이 부족해요. 추정 배송량 ${number(m.expected)}개는 출발 수량 기준이며 실적에서 제외해요.</p>` : m.review ? "" :
+      `<details><summary>실제 마감 시각 입력</summary>
+        <label>마감일<select id="actual-close-date">${[m.date,shiftStatsDate(m.date,1)].map(date=>`<option value="${date}">${formatStatsDate(date)}</option>`).join("")}</select></label>
+        <label>실제 시각<input type="time" id="actual-close-time" required></label>
+        <button class="primary full-width" data-action="save-actual-close" data-date="${m.date}">실제 마감으로 저장</button>
+      </details>`}
+  </section>`;
+}
+
+function renderClosingStats(model:StatsModel) {
+  return `${model.missed.length ? `<section class="analysis-section missed-close">
+    <h3>마감 누락 ${model.missed.length}일 · 실적 제외</h3>
+    ${model.missed.map(m=>`<button class="analysis-day-link" data-action="stats-open-date" data-date="${m.date}">
+      ${row(formatStatsDate(m.date,true),estimateLabel(m),`출발 ${number(m.expected)}개 · 비교 ${m.samples.length}일`)}
+    </button>`).join("")}</section>` : ""}
+    <details class="analysis-detail close-groups" open>
+      <summary>요일·출발 수량별 평균 마감</summary>
+      <p>선택 기간 · 출발 수량 50개 단위 · 실제 마감만</p>
+      ${model.closeGroups.map(g=>`<details><summary>
+        <span>${g.weekday}요일 · ${g.upper-49}~${g.upper}개</span>
+        <strong>${clock(g.average)} <small>${g.samples.length}일</small></strong>
+      </summary>${sampleRows(g.samples)}</details>`).join("") || "<p>출발 수량과 마감 시각이 확인된 날이 없어요.</p>"}
+    </details>`;
+}
 
 export function renderStatistics(model: StatsModel): string {
   const s = model.current, p = model.previous;
@@ -31,6 +77,7 @@ export function renderStatistics(model: StatsModel): string {
     </section>
     ${!s.days ? `<p class="analysis-notice">이 기간에는 마감한 업무가 없습니다.</p>` : ""}
     ${model.pending ? `<p class="analysis-notice">진행 중 ${model.pending}일 · 마감 통계에서 제외</p>` : ""}
+    ${renderClosingStats(model)}
     <section class="analysis-section"><h3>이전 기간과 비교</h3><p>${esc(dateRange(model.previousStart,model.previousEnd))} · 이전 ${p.days}일 / 선택 ${s.days}일</p>
       <div class="analysis-metrics">${row("배송 수량",`${number(s.quantity)}개`,change(s.quantity,p.days?p.quantity:undefined,"개"))}${row("하루 평균",`${number(s.dailyAverage,1)}개`,change(s.dailyAverage,p.dailyAverage,"개"))}${row("배송 효율",rate(s),change(s.rate,p.rate,"개/시간"))}${row("효율 표본",`${s.rateDays}/${s.days}일`,s.autoDays?`자동 보정 포함 ${s.autoDays}일`:"자동 보정 없음")}</div>
     </section>
@@ -38,7 +85,7 @@ export function renderStatistics(model: StatsModel): string {
     <section class="analysis-section"><h3>업무 시간 구성</h3><p>시간 구성 확인 ${s.timeDays}/${s.days}일 · ${duration(s.elapsed)}</p>
       ${Object.entries(timeLabels).map(([key,label])=>{const n=s.parts[key as TimeKey];return `<div class="analysis-time">${row(label,duration(s.timeDays?n:undefined),s.elapsed?`${number(n*100/s.elapsed,1)}%`:"표본 없음")}<div class="analysis-track"><span style="width:${s.elapsed?n*100/s.elapsed:0}%"></span></div></div>`;}).join("")}
     </section>
-    <details class="analysis-detail"><summary>비율 변화 · 최근 6기간</summary>${model.trend.map(t=>row(t.label,t.stats.buckets.map((b,i)=>["미","힐","대"][i]+number(b.percent)+"%").join(" · "),`${t.stats.days}일 · ${number(t.stats.quantity)}개`)).join("")}</details>
+    <details class="analysis-detail"><summary>비율 변화 · 최근 6기간</summary>${model.trend.map(t=>row(dateRange(t.start,t.end),t.stats.buckets.map((b,i)=>["미","힐","대"][i]+number(b.percent)+"%").join(" · "),`${t.stats.days}일 · ${number(t.stats.quantity)}개`)).join("")}</details>
     <details class="analysis-detail"><summary>물량별 효율</summary>${groupTable(model.bands)}</details>
     <details class="analysis-detail"><summary>최다·최소 물량</summary>${extremes.length?extremes.map(({label,day:d})=>`<button class="analysis-day-link" data-action="stats-open-date" data-date="${d.date}" aria-label="${formatStatsDate(d.date)} 기록 보기">${row(label,`${number(d.quantity)}개`,formatStatsDate(d.date))}</button>`).join(""):"<p>마감 자료 없음</p>"}</details>
     <details class="analysis-detail"><summary>구역별 실적</summary>${s.visits.map(v=>row(names[v.kind],`${number(v.quantity)}개`,`${v.visits}회 · ${number(v.rate,1)}개/시간 · 효율 유효 ${v.validVisits}회`)).join("")}</details>

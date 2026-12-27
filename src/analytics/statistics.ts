@@ -3,6 +3,7 @@ import { getZoneKind, type ZoneKind } from "../domain/zoneIdentity";
 import { validateTimeAxis } from "../domain/timeAxisValidation";
 import { assertDayRecord } from "../storage/recordValidation";
 import type { DayRecord, TimelineEvent } from "../domain/types";
+import { closeSample, estimateClose, groupCloseTimes, type CloseSample, type CloseEstimate } from "./closing";
 
 export type StatsMode = "week" | "month";
 export type TimeKey = "drive" | "movement" | "sorting" | "delivery" | "handling" | "other" | "unknown";
@@ -25,6 +26,8 @@ export interface StatsSummary {
   visits: { kind: ZoneKind; quantity: number; visits: number; rate?: number; validVisits: number }[];
 }
 export interface StatsModel {
+  closeGroups: ReturnType<typeof groupCloseTimes>;
+  missed: CloseEstimate[];
   start: string; end: string; previousStart: string; previousEnd: string;
   current: StatsSummary; previous: StatsSummary; days: StatsDay[]; issues: StatsIssue[]; pending: number;
   trend: { start: string; end: string; label: string; stats: StatsSummary }[];
@@ -62,7 +65,7 @@ function sameElapsedEnd(start: string,end: string,previous:{start:string;end:str
   const length=Math.round((Date.parse(end)-Date.parse(start))/86400000);
   return [shiftStatsDate(previous.start,length),previous.end].sort()[0]!;
 }
-function inspect(history: readonly DayRecord[],today: string): {days:StatsDay[];issues:StatsIssue[];pending:string[]} {
+function inspect(history: readonly DayRecord[],today: string) {
   const issues:StatsIssue[]=[],byDate=new Map<string,DayRecord>(),pending:string[]=[];
   for(const record of history){
     const date=typeof record?.date==="string"?record.date:"자료";
@@ -78,7 +81,8 @@ function inspect(history: readonly DayRecord[],today: string): {days:StatsDay[];
     }
     byDate.set(date,record);
   }
-  const days:StatsDay[]=[];
+  const days:StatsDay[]=[], samples=new Map<string,CloseSample>();
+  const duplicates=new Set(issues.filter(i=>i.code==="duplicate").map(i=>i.date));
   for(const record of [...byDate.values()].sort((a,b)=>a.date.localeCompare(b.date))){
     const date=record.date,add=(code:string,label:string)=>issues.push({date,code,label});
     if(record.status!=="closed" || !record.timeline.some(e=>e.type==="day_close")){
@@ -184,6 +188,10 @@ function inspect(history: readonly DayRecord[],today: string): {days:StatsDay[];
     const clock=(iso?:string)=>{const n=Date.parse(iso??"");if(!Number.isFinite(n))return undefined;const d=new Date(n+9*3600000);return d.getUTCHours()*60+d.getUTCMinutes();};
     const startClock=reliable?clock(depart?.at):undefined;
     const endClock=startClock!==undefined&&elapsed!==undefined&&elapsed<=1440?startClock+elapsed:undefined;
+    if(quantity>0 && quantity<=1200 && !duplicates.has(date) && validateTimeAxis(record).length===0){
+      const sample=closeSample(record);
+      if(sample)samples.set(date,sample);
+    }
     days.push({date,quantity,expected,scan:expected===undefined?undefined:quantity-expected,failed:totals.failedCount,extra:totals.extraCount,
       numerator:totals.efficiencyCount??quantity,minutes:reliable?totals.deliveryMinutes:undefined,rate:reliable?totals.efficiencyPerHour:undefined,
       elapsed:elapsed!==undefined&&elapsed<=1440?elapsed:undefined,parts,startClock:endClock===undefined?undefined:startClock,endClock,auto,
@@ -191,7 +199,19 @@ function inspect(history: readonly DayRecord[],today: string): {days:StatsDay[];
       free:(totals.helperFreeCount??0)+(totals.helperZoneFreeCount??0),paid:(totals.helperPaidCount??0)+(totals.helperZonePaidCount??0),
       separate:(totals.helperFreeCount??0)+(totals.helperPaidCount??0),helperUncounted:helperEvents.filter(e=>["free_received","paid_received"].includes(String(payload(e).helperKind))&&!nonnegative(payload(e).quantity)).length,visits});
   }
-  return {days,issues,pending};
+  const missed: CloseEstimate[]=[];
+  for(const date of pending){
+    if(date>=today || duplicates.has(date))continue;
+    const estimate=estimateClose(byDate.get(date)!,samples);
+    if(estimate)missed.push(estimate);
+  }
+  return {days,issues,pending,missed,samples};
+}
+
+// Rebuild on open, correction or restore. An estimate never becomes a stored day_close.
+export function missedClosings(history:readonly DayRecord[], today:string) {
+  if(!history.some(d=>d?.status==="active" && d.date<today))return [];
+  return inspect(history,today).missed;
 }
 export function summarizeStats(days:readonly StatsDay[]):StatsSummary {
   const total=(fn:(d:StatsDay)=>number)=>days.reduce((sum,d)=>sum+fn(d),0);
@@ -224,12 +244,14 @@ export function buildStatsModel(history:readonly DayRecord[],mode:StatsMode,star
   let trendRange={start,end};
   for(let i=0;i<6;i++){
     const cutoff=trendRange.end>today?today:trendRange.end;
-    trend.unshift({start:trendRange.start,end:cutoff,label:mode==="month"?trendRange.start.slice(2,7):formatStatsDate(trendRange.start,true),stats:summarizeStats(inRange(trendRange.start,cutoff))});
+    trend.unshift({start:trendRange.start,end:cutoff,label:formatStatsDate(trendRange.start,true),stats:summarizeStats(inRange(trendRange.start,cutoff))});
     trendRange=priorRange(trendRange.start,trendRange.end,mode);
   }
   const miju=days.flatMap(d=>d.visits).filter(v=>v.kind==="miju"),known=miju.filter(v=>v.a!==undefined);
-  return {start,end:actualEnd,previousStart:range.start,previousEnd,current,previous,days,trend,
-    pending:prepared.pending.filter(d=>d>=start&&d<=actualEnd).length,
+  const missed=prepared.missed.filter(m=>m.date>=start&&m.date<=actualEnd);
+  return {start,end:actualEnd,previousStart:range.start,previousEnd,current,previous,days,trend,missed,
+    closeGroups:groupCloseTimes([...prepared.samples.values()].filter(d=>d.date>=start&&d.date<=actualEnd)),
+    pending:prepared.pending.filter(d=>d>=start&&d<=actualEnd).length-missed.length,
     issues:prepared.issues.filter(i=>!validStatsDate(i.date)||i.date>=start&&i.date<=end),
     bands:[{label:"0~99개",stats:summarizeStats(days.filter(d=>d.quantity<100))},{label:"100~299개",stats:summarizeStats(days.filter(d=>d.quantity>=100&&d.quantity<300))},{label:"300~499개",stats:summarizeStats(days.filter(d=>d.quantity>=300&&d.quantity<500))},{label:"500개 이상",stats:summarizeStats(days.filter(d=>d.quantity>=500))}],
     weekdays:["일","월","화","수","목","금","토"].map((label,i)=>({label,stats:summarizeStats(days.filter(d=>new Date(d.date+"T00:00:00Z").getUTCDay()===i))})),
