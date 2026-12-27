@@ -13,7 +13,7 @@ export interface StatsVisit { kind: ZoneKind; name: string; quantity: number; mi
 export interface StatsDay {
   date: string; quantity: number; expected?: number; scan?: number; failed: number; extra: number;
   numerator: number; minutes?: number; rate?: number; elapsed?: number; parts?: Record<TimeKey, number>;
-  startClock?: number; endClock?: number; auto: boolean; helperMode: HelperMode;
+  startClock?: number; endClock?: number; auto: boolean; helperMode?: HelperMode;
   free: number; paid: number; separate: number; helperUncounted: number; visits: StatsVisit[];
 }
 export interface StatsSummary {
@@ -202,9 +202,16 @@ function inspect(history: readonly DayRecord[],today: string) {
   const missed: CloseEstimate[]=[];
   for(const date of pending){
     if(date>=today || duplicates.has(date))continue;
-    const estimate=estimateClose(byDate.get(date)!,samples);
-    if(estimate)missed.push(estimate);
+    const estimate=estimateClose(byDate.get(date)!,samples,byDate);
+    if(!estimate)continue;
+    missed.push(estimate);
+    // A missed finish supplies one day's volume only. Partial zones are already
+    // included in the departure count and cannot establish a rate or a scan gap.
+    days.push({date,quantity:estimate.expected,expected:estimate.expected,
+      failed:0,extra:0,numerator:0,auto:false,free:0,paid:0,separate:0,
+      helperUncounted:0,visits:[]});
   }
+  if(missed.length)days.sort((a,b)=>a.date.localeCompare(b.date));
   return {days,issues,pending,missed,samples};
 }
 

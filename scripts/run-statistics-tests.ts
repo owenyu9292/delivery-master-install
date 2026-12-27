@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { calculateDay } from "../src/domain/deliveryCalc";
 import { buildDailyReport, buildDailyReportView } from "../src/domain/reportBuilder";
 import { buildStatsModel, validStatsDate, shiftStatsDate, formatStatsDate } from "../src/analytics/statistics";
-import { renderStatistics, renderEstimate, clock } from "../src/ui/statisticsView";
+import { renderStatistics, renderEstimate, clock, zoneLabels } from "../src/ui/statisticsView";
 import { validActualFinish } from "../src/analytics/closing";
 import type { DayRecord, TimelineEvent } from "../src/domain/types";
 
@@ -152,7 +152,12 @@ test("four recent weekdays before annual closest departure counts, never writes 
   assert.deepEqual(stats.missed[0]!.samples.map(s=>s.date),["2026-08-26","2026-08-19","2026-08-12","2026-07-01"]);
   assert.equal(stats.missed[0]!.minute,870);
   assert(renderEstimate(stats.missed[0]!).includes("추정 마감 14:30"));
-  assert.deepEqual(stats.current,model(days.slice(1)).current);
+  const actual=model(days.slice(1)).current;
+  assert.equal(stats.current.quantity,actual.quantity+100);
+  assert.equal(stats.current.days,actual.days+1);
+  assert.equal(stats.current.clockDays,actual.clockDays);
+  assert.equal(stats.current.endClock,actual.endClock);
+  assert.equal(stats.current.rate,actual.rate);
   assert.deepEqual(stats.closeGroups,model(days.slice(1)).closeGroups);
   assert.deepEqual(days,before);
 });
@@ -164,7 +169,8 @@ test("no feedback into the next estimate, no helper, today, invalid, duplicate o
   assert.equal(m.missed.length,1);
   assert.equal(m.missed[0]!.samples.length,1);
   assert.equal(m.missed[0]!.minute,810);
-  assert.equal(m.current.days,0);
+  assert.equal(m.current.days,1);
+  assert.equal(m.current.quantity,100);
   const copy={...source,date:source.date+"__copy_1"};
   const broken=closed("2026-08-05",100,850);broken.timeline[1]!.at="broken";
   assert.equal(model([target,source,structuredClone(source),copy,broken]).missed[0]!.minute,undefined);
@@ -183,10 +189,11 @@ test("after midnight averages across the date boundary; latest event floors a mi
   assert(!validActualFinish(day,"2026-09-03T03:00:00+09:00",now));
   assert(validActualFinish(day,"2026-09-02T17:32:00+09:00",now));
 });
-test("no samples and incomplete delivery remain visibly separate with no invented counts",()=>{
+test("departure volume counts even without a time sample or zone completion",()=>{
   const d=unclosed("2026-09-02");d.timeline=d.timeline.slice(0,1);d.zones=[];
   const m=model([d]);
-  assert.equal(m.missed[0]!.minute,undefined);assert.equal(m.current.quantity,0);
+  assert.equal(m.missed[0]!.minute,undefined);assert.equal(m.current.quantity,100);
+  assert.equal(m.current.rateDays,0);assert.equal(m.current.clockDays,0);
   assert(renderEstimate(m.missed[0]!).includes("비교 자료 부족"));
   const estimated=model([d,closed("2026-08-26",100,800)]).missed[0]!;
   assert.equal(estimated.minute,800);assert(estimated.incomplete);
@@ -206,7 +213,8 @@ test("v40 inline edits and missing last zone do not hide missed closing or inven
   edited.meta.recoveryStatus="needsReview";
   const m=model([d,edited]);
   assert.equal(m.missed[0]?.minute,810);
-  assert.equal(m.current.days,0);
+  assert.equal(m.current.days,1);
+  assert.equal(m.current.quantity,100);
   assert.equal(m.missed[0]?.incomplete,true);
   d.timeline[5]!.at=d.timeline[1]!.at;
   const warn=model([d,edited]).missed[0]!;
@@ -217,19 +225,77 @@ test("unfinished day with an out-of-shift edit still has a separate estimate but
   day.timeline.push({...day.timeline[0]!,type:"incident",id:"prior",at:"2026-09-02T07:00:00+09:00"});
   const result=model([day,closed("2026-08-26",100,810)]);
   assert.equal(result.missed[0]!.minute,810);
-  assert(result.missed[0]!.review);assert.equal(result.current.days,0);
+  assert(result.missed[0]!.review);assert.equal(result.current.days,1);
+  assert.equal(result.current.clockDays,0);
   assert(!validActualFinish(day,"2026-09-02T17:00:00+09:00",Date.now()));
 });
-test("exceptional unfinished volumes use departure only in the estimate, confirmed quantities stay actual",()=>{
+test("reports and totals use departure once until actual close, even for small differences",()=>{
   const day=unclosed("2026-09-02",200);
   const calc=calculateDay(day);
   const view=buildDailyReportView(day,calc,"마감 누락");
-  assert.equal(view.provisional,200);assert.equal(view.entered,100);
-  assert.equal(buildDailyReportView(day,calc).provisional,undefined);
+  assert.equal(view.total,"200개");assert.equal(view.entered,100);
+  assert.equal(buildDailyReportView(day,calc).useDeparture,false);
+  assert.equal(model([unclosed(day.date,101)]).current.quantity,101);
   const text=buildDailyReport(day,calc,{missedClose:"마감 누락"}).text;
-  assert(text.includes("추정 배송량: 200개"));assert(!text.includes("스캔미스"));
+  assert(text.includes("총 배송 수량: 200개 (출발 기준)"));assert(!text.includes("스캔미스"));
   const done=closed(day.date,200,780);
   assert.equal(model([done]).current.quantity,100);
-  assert.equal(buildDailyReportView(done,calculateDay(done)).provisional,undefined);
+  assert.equal(buildDailyReportView(done,calculateDay(done)).useDeparture,false);
+});
+test("quantity-only row joins weekly, monthly and weekday totals without creating a zone or false scan gap",()=>{
+  const day=unclosed("2026-09-05",96);
+  day.timeline.at(-1)!.payload={total:43,delivered:43};
+  day.timeline.push({...day.timeline[0]!,type:"incident",id:"prior",at:day.date+"T07:00:00+09:00"});
+  const records=[day,closed("2026-08-29",100,940),fixture("2026-09-04",104)];
+  const before=structuredClone(records);
+  for(const m of [model(records),buildStatsModel(records,"week","2026-08-31","2026-09-06","2026-09-09")]){
+    assert.equal(m.current.quantity,200);assert.equal(m.current.dailyAverage,100);
+    assert.equal(m.weekdays[6]!.stats.quantity,96);assert.equal(m.weekdays[6]!.stats.days,1);
+    assert.equal(m.trend.at(-1)?.stats.quantity,200);assert.equal(m.current.scanDays,1);
+    assert.equal(m.current.scan,1);assert.equal(m.current.rateDays,1);
+    assert.equal(m.current.clockDays,1);assert.equal(m.closeGroups.length,1);
+    assert.equal(m.missed[0]?.minute,940);
+    assert.equal(m.current.buckets.reduce((n,b)=>n+b.quantity,0),104);
+    assert.equal(m.helpers.reduce((n,h)=>n+h.stats.days,0),1);
+    assert(renderStatistics(m).includes("배송 수량 포함"));
+  }
+  assert.deepEqual(records,before);
+});
+test("no departure volume for today, helper, duplicate departure or repeated date",()=>{
+  const d=unclosed("2026-09-02",150);
+  const helper=unclosed("2026-09-03",150);helper.timeline[0]!.payload={total:150,helperDay:true};
+  const twice=unclosed("2026-09-04",150);twice.timeline.push({...twice.timeline[0]!,id:"again"});
+  assert.equal(model([d,structuredClone(d),helper,twice,unclosed("2026-09-09",150)]).current.quantity,0);
+});
+test("same district durations, late shift floor and copied report",()=>{
+  const target=unclosed("2026-09-02",96);
+  target.timeline.pop();
+  target.timeline.at(-1)!.at=target.date+"T16:00:00+09:00";
+  const other=closed("2026-08-26",100,810);
+  other.zones[0]!.kind="miju";
+  const first=closed("2026-08-19",100,780),second=closed("2026-08-12",100,810);
+  second.timeline.at(-2)!.at=second.date+"T11:30:00+09:00";
+  const before=structuredClone(target);
+  const m=model([target,other,first,second]).missed[0]!;
+  assert.equal(m.zones[0]?.average,110);
+  assert.equal(m.zones[0]?.samples.length,2);
+  assert.equal(m.minute,1070);
+  const options={missedClose:"추정 마감 17:50",zoneFinishes:zoneLabels(m)};
+  assert(buildDailyReport(target,calculateDay(target),options).text.includes("추정 완료 17:50"));
+  assert.deepEqual(target,before);
+  assert.equal(model([target,other]).missed[0]!.zones[0]!.minute,undefined);
+});
+test("zone starts without delivery timestamps, next route cap, no feedback",()=>{
+  const d=unclosed("2026-09-02");d.timeline.splice(5);
+  const source=closed("2026-08-25",100,770);
+  const m=model([d,source]).missed[0]!;
+  assert.equal(m.zones[0]?.average,130);assert.equal(m.minute,670);
+  assert.equal(m.samples.length,0);
+  d.zones.push({...d.zones[0]!,kind:"miju",name:"미주",id:"second",order:2});
+  d.timeline.push({...d.timeline[2]!,id:"second-start",zoneId:"second",at:d.date+"T10:40:00+09:00"});
+  const capped=model([d,source]).missed[0]!;
+  assert.equal(capped.zones[0]?.minute,640);
+  assert.equal(capped.zones[1]?.minute,undefined);
+  assert.equal(model([d,unclosed("2026-08-26")]).missed[0]!.zones[0]?.samples.length,0);
 });
 console.log(`Statistics: ${checks} groups + 600 mutation combinations passed`);

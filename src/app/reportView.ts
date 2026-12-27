@@ -2,16 +2,16 @@ import { buildDailyReportView } from "../domain/reportBuilder";
 import type { DayCalculation, DayRecord } from "../domain/types";
 import { fieldEscape as e, fieldIcon } from "./fieldView";
 
-export function renderDailyReport(day: DayRecord, calculation: DayCalculation, copy = false, missedClose?:string): string {
-  const view = buildDailyReportView(day, calculation, missedClose);
+export function renderDailyReport(day: DayRecord, calculation: DayCalculation, copy = false, missedClose?:string, zoneFinishes?:ReadonlyMap<string,string>): string {
+  const view = buildDailyReportView(day, calculation, missedClose,zoneFinishes);
   const rows = (items: { label: string; value: string }[]) => `<dl class="report-facts">${items.map(item =>
     `<div><dt>${e(item.label)}</dt><dd>${e(item.value)}</dd></div>`).join("")}</dl>`;
   return `<article class="report report-document" aria-label="일일 배송 리포트">
     <header class="report-heading"><div><p>${e(view.date)}</p><h2>일일 배송</h2></div><span class="report-status">${e(view.status)}</span>
       ${copy ? `<button class="symbol-button secondary" data-action="copy-report" title="리포트 복사" aria-label="리포트 복사">${fieldIcon("copy")}</button>` : ""}</header>
     <section class="report-overview" aria-label="배송 실적">
-      <div class="report-total">${view.provisional!==undefined ?
-        `<span>추정 배송량 · 출발 기준</span><strong data-report="total">${view.provisional}개</strong><span>실제 입력 ${view.entered}개 · 추정값 실적 제외</span>` :
+      <div class="report-total">${view.useDeparture ?
+        `<span>총 배송 수량 · 출발 기준</span><strong data-report="total">${e(view.total)}</strong><span>구역 입력 ${view.entered}개 · 중복 합산 안 함</span>` :
         `<span>총 배송 수량</span><strong data-report="total">${e(view.total)}</strong>`}</div>
       <div class="report-key-metrics"><div><span>배송 시간</span><strong data-report="delivery">${e(view.delivery)}</strong></div><div><span>배송 효율</span><strong data-report="efficiency">${e(view.efficiency)}</strong></div></div>
     </section>

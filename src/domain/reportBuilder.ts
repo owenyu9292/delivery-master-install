@@ -3,6 +3,7 @@ import { getZoneKind } from "./zoneIdentity";
 
 export interface ReportOptions {
   missedClose?: string;
+  zoneFinishes?:ReadonlyMap<string,string>;
   title?: string;
   includeWarnings?: boolean;
 }
@@ -17,14 +18,6 @@ export interface ReportPreview {
   deliveryMinutes?: number;
   efficiencyPerHour?: number;
   sourceEventIds: string[];
-}
-
-export function estimatedDelivery(day:DayRecord, calculation:DayCalculation) {
-  const expected=getExpectedTotal(day);
-  if (!expected || day.status!=="active" || day.timeline.some(e=>e.type==="day_close")) return;
-  const ends=new Set(day.timeline.filter(e=>e.type==="zone_end").map(e=>e.zoneId));
-  const incomplete=!ends.size || day.timeline.some(e=>e.type==="zone_start" && !ends.has(e.zoneId));
-  if (incomplete || Math.abs(calculation.totals.deliveredCount-expected)*10>expected) return expected;
 }
 
 export function buildDailyReport(
@@ -44,7 +37,7 @@ export function buildDailyReport(
   const totalEfficiency = calculation.totals.efficiencyPerHour;
   const regularEfficiency = calculateRegularEfficiency(dayRecord, calculation);
   const title = options.title ?? "일일 택배 마스터 Report";
-  const provisional=options.missedClose && estimatedDelivery(dayRecord,calculation);
+  const useDeparture=!!options.missedClose && !close && expected!==undefined;
 
   const lines = [
     "━━━━━━━━━━━━━━━━━━━━━━━━",
@@ -54,17 +47,17 @@ export function buildDailyReport(
     `기록 키: ${dayRecord.date}`,
     "",
     "[통합 분석]",
-    ...(provisional ? [`추정 배송량: ${expected}개 (출발 기준 · 실적 제외)`, `입력된 배송량: ${calculation.totals.deliveredCount}개`]
+    ...(useDeparture ? [`총 배송 수량: ${expected}개 (출발 기준)`, `구역 입력: ${calculation.totals.deliveredCount}개 (중복 합산 안 함)`]
       : [`총 배송 수량: ${calculation.totals.totalCount}개`]),
     `예상 수량:   ${expectedText(expected, options.missedClose ? undefined : scanMiss)}`,
     ...buildHelperSummaryLines(calculation),
     `전체 업무:   진접 ${formatClock(depart?.at)} 출발`,
-    !close && options.missedClose ? `             ${options.missedClose} · 실제 통계 제외` : `             최종 종료 ${formatClock(close?.at)}`,
+    !close && options.missedClose ? `             ${options.missedClose} · 마감 평균 제외` : `             최종 종료 ${formatClock(close?.at)}`,
     `순수 운전:   진접→청량리 ${formatMinutes(driveMinutes)}`,
-    `전체 평균:   시간당 ${formatWholeEfficiency(totalEfficiency)}`,
+    useDeparture ? "전체 평균:   마감 누락으로 미확정" : `전체 평균:   시간당 ${formatWholeEfficiency(totalEfficiency)}`,
     "",
     "[구역별 상세]",
-    ...reportZones.flatMap((zone, index) => buildZoneDetailLines(dayRecord, zone, index)),
+    ...reportZones.flatMap((zone, index) => buildZoneDetailLines(dayRecord, zone, index,options.zoneFinishes?.get(zone.zoneId))),
     "",
     "[상세 효율]",
     ...reportZones.flatMap((zone, index) => buildZoneEfficiencyLines(dayRecord, zone, index)),
@@ -103,34 +96,38 @@ export function buildDailyReport(
 }
 
 // Display data shares the report's calculation and formatting, never stored on DayRecord.
-export function buildDailyReportView(day: DayRecord, calculation: DayCalculation, missedClose?:string) {
+export function buildDailyReportView(day: DayRecord, calculation: DayCalculation, missedClose?:string, zoneFinishes?:ReadonlyMap<string,string>) {
   const zones = getReportZones(day, calculation);
   const depart = firstEvent(day, "depart_jinjeop");
   const arrive = firstEvent(day, "arrive_cheongnyangni");
   const close = lastEvent(day, "day_close");
   const expected = getExpectedTotal(day);
   const totals = calculation.totals;
+  const useDeparture=!!missedClose && !close && expected!==undefined;
   const row = (label: string, value: string) => ({ label, value });
   const rate = (value: number | undefined) => value === undefined ? "미확정" : `${formatWholeEfficiency(value)}/시간`;
   return {
     date: formatKoreanDate(day.date),
-    status: { draft: "업무 전", active: missedClose ? "마감 누락" : "진행 중", closed: "업무 완료", reviewNeeded: "확인 필요" }[day.status],
-    total: `${totals.totalCount}개`,
-    provisional: missedClose ? estimatedDelivery(day,calculation) : undefined,
+    status: { draft: "업무 전", active: missedClose?.startsWith("추정 마감") ? "마감 보완" : missedClose ? "마감 누락" : "진행 중", closed: "업무 완료", reviewNeeded: "확인 필요" }[day.status],
+    total: `${useDeparture ? expected : totals.totalCount}개`,
+    useDeparture,
     entered: totals.deliveredCount,
     delivery: formatMinutes(totals.deliveryMinutes),
-    efficiency: rate(totals.efficiencyPerHour),
+    efficiency: rate(useDeparture ? undefined : totals.efficiencyPerHour),
     summary: [
       row("예상 수량", expectedText(expected, expected === undefined || missedClose ? undefined : totals.totalCount - expected)),
       row("전체 업무", formatMinutes(totals.totalElapsedMinutes)),
       row("순수 운전", formatMinutes(diffMinutes(depart?.at, arrive?.at))),
-      row("완료 / 실패 / 추가", `${totals.deliveredCount} / ${totals.failedCount} / ${totals.extraCount}개`),
+      row(useDeparture ? "구역 입력 / 실패 / 추가" : "완료 / 실패 / 추가", `${totals.deliveredCount} / ${totals.failedCount} / ${totals.extraCount}개`),
       row("정규 효율 · 대체배송 제외", rate(calculateRegularEfficiency(day, calculation))),
     ],
     flow: [row("진접 출발", formatClock(depart?.at)), row("청량리 도착", formatClock(arrive?.at)), row("업무 종료", !close && missedClose ? missedClose : formatClock(close?.at))],
     zones: zones.map((zone, index) => {
       const start = firstZoneEvent(day, zone.zoneId, "zone_start");
       const end = firstZoneEvent(day, zone.zoneId, "zone_end");
+      const estimate=!end && zoneFinishes?.get(zone.zoneId);
+      if(estimate) return {id:zone.zoneId,order:index+1,name:getZoneName(day,zone.zoneId),
+        count:"미입력",period:`${formatClock(start?.at)} ~ ${estimate}`,rows:[]};
       const sortingStart = firstZoneEvent(day, zone.zoneId, "sorting_start");
       const sortingEnd = firstZoneEvent(day, zone.zoneId, "sorting_end");
       const payload = end?.payload as Record<string, unknown> | undefined;
@@ -233,10 +230,11 @@ export function buildPreviewModel(
   };
 }
 
-function buildZoneDetailLines(dayRecord: DayRecord, zone: ZoneCalculation, index: number): string[] {
+function buildZoneDetailLines(dayRecord: DayRecord, zone: ZoneCalculation, index: number, estimate?:string): string[] {
   const zoneName = getZoneName(dayRecord, zone.zoneId);
   const start = firstZoneEvent(dayRecord, zone.zoneId, "zone_start");
   const end = firstZoneEvent(dayRecord, zone.zoneId, "zone_end");
+  if(!end && estimate)return [`${index+1}구역 (${zoneName})`,`  시작 ${formatClock(start?.at)} ~ ${estimate}`,"  구역 수량 미입력"];
   const sortingStart = firstZoneEvent(dayRecord, zone.zoneId, "sorting_start");
   const sortingEnd = firstZoneEvent(dayRecord, zone.zoneId, "sorting_end");
   const payload = end?.payload as Record<string, unknown> | undefined;

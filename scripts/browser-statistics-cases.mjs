@@ -90,10 +90,11 @@ export async function runStatisticsChecks({ev,send,seed,fixture,read,click,tab,u
   checks.push("statistics: quality item opens date; tab changes and repeated navigation leave all 401 records unchanged");
   // An unfinished past shift and an actual finish from the prior week, isolated from the user's DB.
   await seed(fixture(true));
-  const past=[1,2,8,15].map(offset=>{
+  const past=[1,2,3,8,15].map(offset=>{
     const record=JSON.parse(JSON.stringify(fixture(true)).replaceAll(date,shift(-offset)));
-    if (offset<=2) { record.timeline.pop(); record.status="active"; }
+    if (offset<=3) { record.timeline.pop(); record.status="active"; }
     else record.timeline.at(-1).at=record.date+(offset===8?"T14:30:00+09:00":"T15:30:00+09:00");
+    if(offset===3){record.timeline.pop();delete record.zones[0].endEventId;record.timeline[0].payload.total=96;}
     return record;
   });
   await ev(`new Promise((resolve,reject)=>{const o=indexedDB.open('delivery-master-install');o.onsuccess=()=>{const db=o.result;const tx=db.transaction('dayRecords','readwrite');for(const r of ${JSON.stringify(past)})tx.objectStore('dayRecords').put(r);tx.oncomplete=()=>{db.close();resolve(true)};tx.onerror=reject}})`);
@@ -104,13 +105,20 @@ export async function runStatisticsChecks({ev,send,seed,fixture,read,click,tab,u
   await click('[data-action="report-prev"]');
   assert.equal(await ev('document.querySelector("[data-report-picker]").value'),shift(-1));
   assert(await ev('document.querySelector(".report-missed").textContent.includes("15:00")'));
+  assert(await ev('document.querySelector(".report-total").textContent.includes("출발 기준")'));
   assert.match(await ev('document.querySelector("[data-report-picker]").selectedOptions[0].textContent'),/\([일월화수목금토]\) · 어제/);
   await ev('window.__deliverySafety.runtime.platform.copyText=async text=>window.__pastCopy=text');
   await click('.report-heading [data-action="copy-report"]');
   assert((await ev('window.__pastCopy')).includes(shift(-1)));
   assert((await ev('window.__pastCopy')).includes("추정 마감 15:00"));
+  assert((await ev('window.__pastCopy')).includes("총 배송 수량: "+past[0].timeline.find(e=>e.type==="depart_jinjeop").payload.total+"개 (출발 기준)"));
   await click('[data-action="report-prev"]');await click('[data-action="report-prev"]');
+  assert.equal(await ev('document.querySelector("[data-report-picker]").value'),shift(-3));
+  assert(await ev('document.querySelector(".report-zone").textContent.includes("추정 완료 11:00")'));
+  assert.equal(await ev('document.querySelector("[data-report=total]").textContent'),"96개");
+  await click('[data-action="report-prev"]');
   assert.equal(await ev('document.querySelector("[data-report-picker]").value'),shift(-8));
+  await click('[data-action="report-next"]');
   await click('[data-action="report-next"]');
   assert.equal(await ev('document.querySelector("[data-report-picker]").value'),shift(-2));
   await click('[data-action="report-today"]');
@@ -125,6 +133,7 @@ export async function runStatisticsChecks({ev,send,seed,fixture,read,click,tab,u
   await tab("stats");await click('[data-action="set-stats-tab"][data-stats-tab="month"]');
   if(date.endsWith("-01"))await click('[data-action="stats-month-prev"]');
   assert(await ev('document.querySelector(".missed-close").textContent.includes("추정 마감 15:00")'));
+  assert(await ev('document.querySelector(".missed-close").textContent.includes("배송 수량 포함")'));
   await ev('document.querySelector(".missed-close").scrollIntoView({block:"start"})');await shot("41-missed-close");
   await click('.missed-close [data-date="'+shift(-1)+'"]');
   assert(await ev('document.querySelector(".report").textContent.includes("추정 마감 15:00")'));

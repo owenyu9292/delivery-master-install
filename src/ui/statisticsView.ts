@@ -25,17 +25,27 @@ export function estimateLabel(m:CloseEstimate) {
   return m.minute===undefined ? "마감 누락 · 비교 자료 부족" : `추정 마감 ${clock(m.minute)}`;
 }
 
+export function zoneLabels(m?:CloseEstimate) {
+  return new Map(m?.zones.map(z=>[z.id,z.minute===undefined ? "완료 자료 부족" :
+    `추정 완료 ${clock(z.minute)} (${z.fromDelivery?"배송":"구역"} 평균 ${z.average}분 · ${z.samples.length}일)`]));
+}
+
 export function renderEstimate(m:CloseEstimate) {
+  const labels=zoneLabels(m);
   const largeGap=m.samples.some(s=>Math.abs(s.expected-m.expected)*10>m.expected);
   return `<section class="analysis-section missed-close">
     <h3>${estimateLabel(m)}</h3>
-    <p>${formatStatsDate(m.date)} · 출발 ${number(m.expected)}개<br>실제 마감 및 배송 실적 통계에서 제외</p>
+    <p>${formatStatsDate(m.date)} · 출발 ${number(m.expected)}개<br>배송 수량에 포함 · 마감 평균과 효율에서 제외</p>
     <p>직전 4주 같은 요일 · 실제 마감 기록 ${m.samples.length}일<br>부족한 날만 1년 이내 출발 수량이 가까운 순으로 보완</p>
     ${largeGap ? '<p>출발 수량이 10% 넘게 다른 날이 포함돼요. 마감 시각은 참고용이에요.</p>' : ''}
     ${m.samples.length ? `<details><summary>비교한 날짜 보기 · 평균 ${clock(m.average)}</summary>${sampleRows(m.samples)}</details>` : ""}
-    ${m.average!==m.minute ? "<p>평균보다 늦은 마지막 업무 기록에 맞췄어요.</p>" : ""}
+    ${m.zones.map(z=>`<details><summary>${esc(z.name)} · ${esc(labels.get(z.id)!)}</summary>
+      <p>${z.fromDelivery?"배송":"구역"} 시작부터 완료까지 · 같은 구역의 실제 기록만</p>
+      ${z.samples.map(s=>row(formatStatsDate(s.date),`${s.minutes}분`)).join("") || "<p>비교할 기록이 부족해요.</p>"}
+    </details>`).join("")}
+    ${m.average!==m.minute ? "<p>마지막 업무 기록과 구역 완료 시각을 반영해 마감을 맞췄어요.</p>" : ""}
     ${m.review ? `<p>${esc(m.warning || "구역 시각 순서")} 확인 필요 · 추정 마감은 실제 기록을 바꾸지 않아요.</p>` : ""}
-    ${m.incomplete ? `<p>구역 완료 기록이 부족해요. 추정 배송량 ${number(m.expected)}개는 출발 수량 기준이며 실적에서 제외해요.</p>` : m.review ? "" :
+    ${m.incomplete ? `<p>구역 완료 기록이 부족해요. 출발 수량만 한 번 집계하고 구역 입력은 따로 더하지 않아요.</p>` : m.review ? "" :
       `<details><summary>실제 마감 시각 입력</summary>
         <label>마감일<select id="actual-close-date">${[m.date,shiftStatsDate(m.date,1)].map(date=>`<option value="${date}">${formatStatsDate(date)}</option>`).join("")}</select></label>
         <label>실제 시각<input type="time" id="actual-close-time" required></label>
@@ -46,7 +56,7 @@ export function renderEstimate(m:CloseEstimate) {
 
 function renderClosingStats(model:StatsModel) {
   return `${model.missed.length ? `<section class="analysis-section missed-close">
-    <h3>마감 누락 ${model.missed.length}일 · 실적 제외</h3>
+    <h3>마감 누락 ${model.missed.length}일 · 배송 수량 포함</h3>
     ${model.missed.map(m=>`<button class="analysis-day-link" data-action="stats-open-date" data-date="${m.date}">
       ${row(formatStatsDate(m.date,true),estimateLabel(m),`출발 ${number(m.expected)}개 · 비교 ${m.samples.length}일`)}
     </button>`).join("")}</section>` : ""}
@@ -71,7 +81,7 @@ export function renderStatistics(model: StatsModel): string {
   return `<div class="statistics-analysis">
     <section class="ratio-card analysis-ratio" aria-label="구역 수량 비율">
       <div class="analysis-heading"><h3>구역 비율</h3><strong>${s.buckets.map((b,i)=>["미","힐","대"][i]+number(b.percent)).join(":")}</strong></div>
-      <p>${esc(dateRange(model.start,model.end))}<br>마감 ${s.days}일 · 구역 배송 ${number(zoneTotal)}개${s.separate ? ` · 별도 도우미 ${number(s.separate)}개` : ""}</p>
+      <p>${esc(dateRange(model.start,model.end))}<br>마감 ${s.days-model.missed.length}일 · 구역 배송 ${number(zoneTotal)}개${s.separate ? ` · 별도 도우미 ${number(s.separate)}개` : ""}${model.missed.length ? `<br>마감 누락 ${model.missed.length}일은 총 배송 수량에만 포함하고 구역 비율에서 제외해요.` : ""}</p>
       <div class="analysis-stacked" aria-hidden="true">${s.buckets.map(b=>`<span class="bucket-${b.key}" style="width:${b.percent}%"></span>`).join("")}</div>
       <div class="analysis-ratios">${s.buckets.map(b=>`<div><span><i class="bucket-${b.key}"></i>${b.label}</span><strong>${number(b.percent,1)}<small>%</small></strong><span>${number(b.quantity)}개</span></div>`).join("")}</div>
     </section>

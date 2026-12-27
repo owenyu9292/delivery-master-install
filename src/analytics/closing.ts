@@ -1,5 +1,6 @@
 import type { DayRecord } from "../domain/types";
 import { validateTimeAxis } from "../domain/timeAxisValidation";
+import { getZoneKind } from "../domain/zoneIdentity";
 
 export interface CloseSample {
   date: string;
@@ -7,6 +8,7 @@ export interface CloseSample {
   minute: number; // KST minutes from the work date, including next-day finishes
 }
 export interface CloseEstimate {
+  zones: ZoneEstimate[];
   date: string;
   expected: number;
   samples: CloseSample[];
@@ -15,6 +17,15 @@ export interface CloseEstimate {
   incomplete: boolean;
   review: boolean;
   warning?: string;
+}
+
+export interface ZoneEstimate {
+  id:string;
+  name:string;
+  fromDelivery:boolean;
+  samples:{date:string; minutes:number}[];
+  average?:number;
+  minute?:number;
 }
 
 const MINUTE = 60000;
@@ -28,13 +39,12 @@ function workSpan(day: DayRecord, forEstimate = false) {
   const warnings:string[]=[];
   if (!["none","complete","needsReview"].includes(day.meta.recoveryStatus)) warnings.push("복원 기록");
   const departures = day.timeline.filter(e=>e.type==="depart_jinjeop");
-  if (!departures.length) return;
-  if (departures.length!==1) warnings.push("중복 출발");
+  if (departures.length!==1) return;
   const depart = departures[0];
   const data = depart.payload as Record<string,unknown> | undefined;
   const expected = data?.total;
   if (typeof expected!=="number" || !Number.isSafeInteger(expected) || expected<1 || expected>1200) return;
-  if (data?.helperDay===true) warnings.push("도우미 표시");
+  if (data?.helperDay===true) return;
   const recordedStart = Date.parse(depart.at);
   const base = midnight(day.date);
   if (!Number.isFinite(recordedStart-base)) return;
@@ -79,8 +89,63 @@ export function groupCloseTimes(samples:CloseSample[]) {
   }));
 }
 
-// Past work is shown independently of confirmed days, including after a v40 backup restore.
-export function estimateClose(day:DayRecord, actual:ReadonlyMap<string,CloseSample>):CloseEstimate|undefined {
+// The fixed districts keep their identity across renames. Custom routes must
+// match by name too, since multiple unrelated routes share the same kind.
+function zoneKey(zone:DayRecord["zones"][number]){
+  const kind=getZoneKind(zone);
+  return kind==="miju" || kind==="hils" ? kind : kind+":"+zone.name.trim().normalize("NFC");
+}
+
+function estimateZones(day:DayRecord, span:NonNullable<ReturnType<typeof workSpan>>,
+  actual:ReadonlyMap<string,CloseSample>, records:ReadonlyMap<string,DayRecord>) {
+  const result:ZoneEstimate[]=[];
+  for (const zone of day.zones) {
+    const events=day.timeline.filter(e=>e.zoneId===zone.id);
+    if(events.some(e=>e.type==="zone_end"))continue;
+    const starts=events.filter(e=>e.type==="zone_start");
+    if(starts.length!==1)continue;
+    const deliveries=events.filter(e=>e.type==="delivery_start");
+    const zoneStart=Date.parse(starts[0]!.at);
+    const delivery=deliveries.length===1 ? Date.parse(deliveries[0]!.at) : NaN;
+    const fromDelivery=delivery>=zoneStart && delivery<=span.last && delivery>=span.start;
+    const anchor=fromDelivery?delivery:zoneStart;
+    const item:ZoneEstimate={id:zone.id,name:zone.name,fromDelivery,samples:[]};
+    result.push(item);
+    if(!(anchor>=span.start && anchor<=span.last) || !zone.name.trim())continue;
+    const next=Math.min(span.start+1440*MINUTE,...day.timeline
+      .filter(e=>e.type==="zone_start" && e.zoneId!==zone.id)
+      .map(e=>Date.parse(e.at)).filter(t=>t>zoneStart));
+    const last=Math.max(anchor,...events.map(e=>Date.parse(e.at)).filter(t=>t>=anchor && t<=span.last));
+    if(last>=next)continue;
+    // Prefer the latest month of matching weekdays, then similar workloads.
+    const candidates=[...actual.values()].filter(s=>s.date<day.date && span.base-midnight(s.date)<=365*1440*MINUTE);
+    const rank=(s:CloseSample)=>weekday(s.date)!==weekday(day.date)?2:span.base-midnight(s.date)<=28*1440*MINUTE?0:1;
+    candidates.sort((a,b)=>rank(a)-rank(b) || Math.abs(a.expected-span.expected)-Math.abs(b.expected-span.expected) || b.date.localeCompare(a.date));
+    for(const sample of candidates){
+      const record=records.get(sample.date)!;
+      const matches=record.zones.filter(z=>zoneKey(z)===zoneKey(zone));
+      if(matches.length!==1)continue;
+      const visit=record.timeline.filter(e=>e.zoneId===matches[0]!.id);
+      const start=visit.find(e=>e.type===(fromDelivery?"delivery_start":"zone_start"));
+      const end=visit.find(e=>e.type==="zone_end");
+      if(!start || !end || [start,end].some(e=>e.source==="recovery" ||
+        (e.payload as Record<string,unknown>|undefined)?.autoCorrected===true ||
+        (e.payload as Record<string,unknown>|undefined)?.autoCleanup===true))continue;
+      const minutes=(Date.parse(end.at)-Date.parse(start.at))/MINUTE;
+      if(minutes<1 || minutes>1440 || !Number.isFinite(minutes))continue;
+      item.samples.push({date:sample.date,minutes:Math.round(minutes)});
+      if(item.samples.length===4)break;
+    }
+    if(!item.samples.length)continue;
+    item.average=Math.round(item.samples.reduce((sum,s)=>sum+s.minutes,0)/item.samples.length);
+    const end=Math.min(Math.max(last,anchor+item.average*MINUTE),next);
+    const minute=Math.min(Math.round((end-span.base)/MINUTE),Math.floor((next-span.base)/MINUTE));
+    if(span.base+minute*MINUTE>anchor && minute>=Math.floor((last-span.base)/MINUTE))item.minute=minute;
+  }
+  return result;
+}
+
+export function estimateClose(day:DayRecord, actual:ReadonlyMap<string,CloseSample>,records:ReadonlyMap<string,DayRecord>):CloseEstimate|undefined {
   if (day.status!=="active" || day.timeline.some(e=>e.type==="day_close")) return;
   const span=workSpan(day,true);
   if (!span) return;
@@ -98,14 +163,16 @@ export function estimateClose(day:DayRecord, actual:ReadonlyMap<string,CloseSamp
   const incomplete=!day.timeline.some(e=>e.type==="zone_end") || day.timeline.some(e=>
     e.type==="zone_start" && !day.timeline.some(z=>z.type==="zone_end" && z.zoneId===e.zoneId));
   const review=!!span.warning || validateTimeAxis(day).length>0;
-  const result:CloseEstimate={date:day.date,expected:span.expected,samples,incomplete,review,warning:span.warning};
-  if (!samples.length) return result;
-  const average=mean(samples);
-  // Never move the finish before a recorded event. A shift starting later than
-  // every comparable finish provides no usable end-time estimate.
-  if (span.base+average*MINUTE<=span.start) return {...result,samples:[]};
-  const minute=Math.max(average,Math.ceil((span.last-span.base)/MINUTE));
-  return {...result,average,minute};
+  const zones=estimateZones(day,span,actual,records);
+  const result:CloseEstimate={date:day.date,expected:span.expected,samples,incomplete,review,warning:span.warning,zones};
+  const average=samples.length ? mean(samples) : undefined;
+  if(average!==undefined && span.base+average*MINUTE>span.start)result.average=average;
+  else result.samples=[];
+  const latestZone=Math.max(0,...zones.map(z=>z.minute??0));
+  if(result.average!==undefined || (latestZone>0 && zones.every(z=>z.minute!==undefined))){
+    result.minute=Math.max(result.average??0,latestZone,Math.ceil((span.last-span.base)/MINUTE));
+  }
+  return result;
 }
 
 export function validActualFinish(day: DayRecord, at: string, now: number) {

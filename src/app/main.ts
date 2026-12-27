@@ -1,7 +1,7 @@
 import { applyMissingCleanupCorrection, hasMissingCleanupFinish } from "../domain/cleanupCorrection";
 import { buildStatsModel, validStatsDate, shiftStatsDate, formatStatsDate, missedClosings, type StatsDay } from "../analytics/statistics";
 import { validActualFinish, type CloseEstimate } from "../analytics/closing";
-import { clock, estimateLabel, renderEstimate, renderStatistics } from "../ui/statisticsView";
+import { clock, estimateLabel, renderEstimate, renderStatistics, zoneLabels } from "../ui/statisticsView";
 import { DEFAULT_HANDLING_MINUTES, HANDLING_TITLE, findHandlingEvent, isHandlingEvent, isAutomaticHandlingEvent, readHandlingMinutes, setHandlingMinutes, syncAutomaticHandling } from "../domain/handlingTime";
 import { applyCompletedZoneEdit } from "../domain/zoneEdit";
 import { applyLinkedEventTime } from "../domain/timeLinks";
@@ -12,7 +12,7 @@ import { Capacitor } from "@capacitor/core";
 import { App as NativeApp } from "@capacitor/app";
 import { createEvent, updateEvent } from "../domain/eventTimeline";
 import { calculateDay } from "../domain/deliveryCalc";
-import { buildDailyReport, estimatedDelivery } from "../domain/reportBuilder";
+import { buildDailyReport } from "../domain/reportBuilder";
 import { resolveMijuDetailQuantity, validateZoneQuantity } from "../domain/zoneValidation";
 import { resolveMissingDeliveryStart } from "../domain/deliveryStartRecovery";
 import { validateTimeAxis } from "../domain/timeAxisValidation";
@@ -437,7 +437,8 @@ function renderReportHistory(day: DayRecord): string {
   const date = reportDate || day.date;
   const index = dates.indexOf(date);
   const today = todayKey();
-  const missed = currentEstimateLabel(selected);
+  const estimate = currentEstimate(selected);
+  const missed = estimate && estimateLabel(estimate);
   return `<section class="report-browser" aria-label="리포트 날짜 선택">
     <select data-report-picker aria-label="저장된 리포트 날짜">
       ${dates.map(d=>`<option value="${escapeHtml(d)}" ${d===date?"selected":""}>${escapeHtml(formatStatsDate(d))}${d===today?" · 오늘":d===shiftStatsDate(today,-1)?" · 어제":""}</option>`).join("")}
@@ -449,21 +450,20 @@ function renderReportHistory(day: DayRecord): string {
     </div>
     ${missed ? `<button class="secondary full-width report-missed" data-action="report-close-detail" data-date="${date}">${missed} · 마감 확인 ›</button>` : ""}
   </section>
-  ${selected ? renderDailyReport(selected,calculateDay(selected),true,missed) : '<p class="empty-state">선택한 날짜의 기록을 읽을 수 없어요.</p>'}`;
+  ${selected ? renderDailyReport(selected,calculateDay(selected),true,missed,zoneLabels(estimate)) : '<p class="empty-state">선택한 날짜의 기록을 읽을 수 없어요.</p>'}`;
 }
 
-function currentEstimateLabel(day:DayRecord|null|undefined): string|undefined {
+function currentEstimate(day:DayRecord|null|undefined): CloseEstimate|undefined {
   if (!day || day.status!=="active" || day.date>=todayKey() || (rolloverChoice && day===currentDay)) return;
-  const m=missedClosings(historyDays,todayKey()).find(x=>x.date===day.date);
-  return m ? estimateLabel(m) : undefined;
+  return missedClosings(historyDays,todayKey()).find(x=>x.date===day.date);
 }
 
 function renderLogTab(calculation: DayCalculation): string {
-  const label=currentEstimateLabel(currentDay);
+  const estimate=currentEstimate(currentDay);
   return `
     <section class="panel">
       <h2>로그</h2>
-      ${label ? `<p class="analysis-notice">${label} · 실제 통계 제외</p>` : ""}
+      ${estimate ? `<p class="analysis-notice">${estimateLabel(estimate)} · 배송 ${estimate.expected}개 집계 · 마감 평균 제외</p>` : ""}
       <div class="timeline-log">
         ${buildLogEntries(calculation).map((entry) => renderLogEntry(entry)).join("")}
       </div>
@@ -551,7 +551,7 @@ function renderDateStats(history: DayRecord[]): string {
         <div class="date-result">
           <h3>${formatKoreanDateLabel(selected.date)}</h3>
           <div class="summary">
-            ${missed && estimatedDelivery(selected,calculation) ? `<span>추정 배송량 ${missed.expected}개</span><span>실제 입력 ${calculation.totals.deliveredCount}개</span>` : `<span>배송 ${calculation.totals.deliveredCount}개</span>`}
+            ${missed ? `<span>배송 ${missed.expected}개 · 출발 기준</span><span>구역 입력 ${calculation.totals.deliveredCount}개</span>` : `<span>배송 ${calculation.totals.deliveredCount}개</span>`}
             <span>배송 ${formatMin(calculation.totals.deliveryMinutes)}</span>
             <span>효율 ${formatEff(selectedStats?.days[0]?.rate)}</span>
           </div>
@@ -570,7 +570,7 @@ function renderDateStats(history: DayRecord[]): string {
             `).join("")}
           </div>
           <h3>리포트</h3>
-          ${renderDailyReport(selected, calculation, false, missed ? estimateLabel(missed) : undefined)}
+          ${renderDailyReport(selected, calculation, false, missed ? estimateLabel(missed) : undefined,zoneLabels(missed))}
         </div>
       `
       : renderMissingDateState(statsSelectedDate)}
@@ -794,9 +794,10 @@ function renderMonthDayCards(history: DayRecord[], start: Date, end: Date, days:
 
 function renderDayStatsCard(date: string, dayRecord?: DayRecord, stats?: StatsDay, missed?:CloseEstimate): string {
   const future = date > todayKey();
-  const detail = future ? "예정 · 집계 제외" : stats
+  const detail = future ? "예정 · 집계 제외"
+    : missed ? `배송 ${missed.expected}개 · 출발 기준 · ${estimateLabel(missed)}`
+    : stats
     ? `${stats.quantity}개 · ${formatEff(stats.rate)}${stats.endClock!==undefined ? " · 마감 "+clock(stats.endClock) : ""}${stats.auto ? " · 자동 보정 포함" : ""}`
-    : missed ? `출발 ${missed.expected}개 · ${estimateLabel(missed)} · 실적 제외`
     : dayRecord ? `${statusLabel(dayRecord.status)} · ${dayRecord.status === "closed" ? "집계 제외 · 기록 확인" : "마감 전"}`
     : isVirtualRegularHoliday(date) ? "정기휴무" : "데이터 없음";
   return `<button class="day-stats-open" data-action="stats-open-date" data-date="${date}" ${future ? "disabled" : ""}>
@@ -2196,7 +2197,8 @@ async function handleAction(button: HTMLButtonElement): Promise<void> {
   if (action === "copy-report") {
     const selected = selectedReport(currentDay);
     if (!selected) { toast("선택한 리포트를 읽을 수 없어요."); return; }
-    const report = buildDailyReport(selected, calculateDay(selected), { title: "Delivery Master Install Report", missedClose: currentEstimateLabel(selected) });
+    const estimate=currentEstimate(selected);
+    const report = buildDailyReport(selected, calculateDay(selected), { title: "Delivery Master Install Report", missedClose: estimate && estimateLabel(estimate), zoneFinishes:zoneLabels(estimate) });
     await platform.copyText(report.text);
     toast("리포트를 복사했습니다.");
     return;
