@@ -242,7 +242,7 @@ test("reports and totals use departure once until actual close, even for small d
   assert.equal(model([done]).current.quantity,100);
   assert.equal(buildDailyReportView(done,calculateDay(done)).useDeparture,false);
 });
-test("quantity-only row joins weekly, monthly and weekday totals without creating a zone or false scan gap",()=>{
+test("completed quantities survive missing close without inventing a target for unmatched volume",()=>{
   const day=unclosed("2026-09-05",96);
   day.timeline.at(-1)!.payload={total:43,delivered:43};
   day.timeline.push({...day.timeline[0]!,type:"incident",id:"prior",at:day.date+"T07:00:00+09:00"});
@@ -255,7 +255,9 @@ test("quantity-only row joins weekly, monthly and weekday totals without creatin
     assert.equal(m.current.scan,1);assert.equal(m.current.rateDays,1);
     assert.equal(m.current.clockDays,1);assert.equal(m.closeGroups.length,1);
     assert.equal(m.missed[0]?.minute,940);
-    assert.equal(m.current.buckets.reduce((n,b)=>n+b.quantity,0),104);
+    assert.equal(m.current.buckets.reduce((n,b)=>n+b.quantity,0),147);
+    assert.equal(m.current.visits[1]?.validVisits,1);
+    assert.match(m.missed[0]!.allocationWarning!,/미배정 53개/);
     assert.equal(m.helpers.reduce((n,h)=>n+h.stats.days,0),1);
     assert(renderStatistics(m).includes("배송 수량 포함"));
   }
@@ -297,5 +299,84 @@ test("zone starts without delivery timestamps, next route cap, no feedback",()=>
   assert.equal(capped.zones[0]?.minute,640);
   assert.equal(capped.zones[1]?.minute,undefined);
   assert.equal(model([d,unclosed("2026-08-26")]).missed[0]!.zones[0]?.samples.length,0);
+});
+function partial(date:string,total:number,entered:number){
+  const d=unclosed(date,total);
+  d.zones[0]!.kind="miju";d.zones[0]!.name="미주";
+  d.timeline.at(-1)!.payload={total:entered,delivered:entered,aTotal:10,restTotal:entered-10};
+  d.zones.push({id:"last",name:"힐스테이트",kind:"hils",order:2},{id:"planned",name:"대체배송",kind:"alt",order:3});
+  d.timeline.push({...d.timeline[2]!,zoneId:"last",id:"last-start",at:date+"T13:00:00+09:00"});
+  return d;
+}
+test("single unfinished visit gets the balance once across periods and both report formats",()=>{
+  const d=partial("2026-09-02",180,115), before=structuredClone(d);
+  const actual=fixture("2026-09-03",120);
+  for(const m of [model([d,actual]),buildStatsModel([d,actual],"week","2026-08-31","2026-09-06","2026-09-09")]){
+    assert.equal(m.current.quantity,300);
+    assert.deepEqual(m.current.buckets.map(b=>b.quantity),[115,185,0]);
+    assert.equal(m.current.buckets[1]!.percent,18500/300);
+    assert.deepEqual(m.current.visits.map(v=>[v.quantity,v.validVisits]),[[115,0],[185,1],[0,0],[0,0]]);
+    assert.equal(m.current.visits[1]!.rate,72);
+    assert.equal(m.current.rate,72);
+    assert.equal(m.current.clockDays,1);assert.equal(m.current.scanDays,1);
+    assert.deepEqual(m.miju,{a:10,b:105,samples:1,missing:0});
+    assert.deepEqual(m.weekdays[3]!.stats.buckets.map(b=>b.quantity),[115,65,0]);
+    const missed=m.missed[0]!;
+    assert.equal(missed.minute,undefined);
+    assert.equal(missed.zones.length,1);assert.equal(missed.zones[0]!.assigned,65);
+    assert(renderEstimate(missed).includes("힐스테이트 65개 · 출발 잔량 배정"));
+    assert(renderStatistics(m).includes("출발 잔량 배정 65개"));
+    const opts={missedClose:"마감 누락 · 비교 자료 부족",zoneFinishes:zoneLabels(missed)};
+    const view=buildDailyReportView(d,calculateDay(d),opts.missedClose,opts.zoneFinishes);
+    assert.deepEqual(view.zones.map(z=>z.count),["115개","65개"]);
+    assert.equal(view.entered,115);
+    assert(buildDailyReport(d,calculateDay(d),opts).text.includes("65개 (출발 잔량 배정)"));
+  }
+  assert.deepEqual(d,before);
+});
+test("two completed visits followed by alternate route, then real data replaces allocation",()=>{
+  const d=partial("2026-09-05",135,55);
+  d.timeline.push({...d.timeline[6]!,zoneId:"last",id:"last-end",at:d.date+"T14:00:00+09:00",payload:{total:40,delivered:40}},
+    {...d.timeline[2]!,zoneId:"planned",id:"alt-start",at:d.date+"T14:10:00+09:00"});
+  d.timeline[6]!.payload={total:55,delivered:55,aTotal:0,restTotal:0};
+  const result=model([d]);
+  assert.deepEqual(result.current.buckets.map(b=>b.quantity),[55,40,40]);
+  assert.equal(result.miju.missing,1);
+  assert.equal(result.missed[0]!.zones[0]!.id,"planned");
+  assert.equal(result.current.rateDays,0);
+  d.timeline.push({...d.timeline[6]!,zoneId:"planned",id:"alt-end",at:d.date+"T15:00:00+09:00",payload:{total:32,delivered:32}});
+  assert.deepEqual(model([d]).current.buckets.map(b=>b.quantity),[55,40,32]);
+  assert.equal(model([d]).missed[0]!.zones.length,0);
+  d.status="closed";
+  d.timeline.push({...fixture(d.date).timeline.at(-1)!,at:d.date+"T16:00:00+09:00"});
+  assert.equal(model([d]).missed.length,0);assert.equal(model([d]).current.quantity,127);
+});
+test("separate helpers count once, in-zone helpers do not reduce the balance",()=>{
+  const d=partial("2026-09-02",175,80);
+  d.timeline.push({...d.timeline[0]!,type:"helper_add",id:"paid",payload:{helperKind:"paid_received",quantity:15}},
+    {...d.timeline[0]!,type:"helper_add",id:"free",payload:{helperKind:"free_received",sourceZoneId:"visit",quantity:10}});
+  const s=model([d]).current;
+  assert.equal(s.separate,15);assert.equal(s.quantity,175);
+  assert.deepEqual(s.buckets.map(b=>b.quantity),[80,80,0]);
+});
+test("ambiguous, excessive, zero and corrupt quantities, or two open zones never induce false counts",()=>{
+  const d=partial("2026-09-02",150,80);
+  d.timeline.push({...d.timeline[2]!,zoneId:"planned",id:"alt-start",at:d.date+"T14:00:00+09:00"});
+  const m=model([d]);
+  assert.deepEqual(m.current.buckets.map(b=>b.quantity),[80,0,0]);
+  assert.match(m.missed[0]!.allocationWarning!,/미배정 70개/);
+  assert(m.missed[0]!.zones.every(z=>z.assigned===undefined));
+  const over=model([partial(d.date,70,80)]);
+  assert.equal(over.current.quantity,70);
+  assert.deepEqual(over.current.buckets.map(b=>b.quantity),[80,0,0]);
+  assert.match(over.missed[0]!.allocationWarning!,/10개/);
+  assert.equal(model([partial(d.date,80,80)]).missed[0]!.zones[0]!.assigned,0);
+  d.timeline.pop();
+  d.timeline.push({...d.timeline[2]!,id:"dup-start",zoneId:"last"});
+  assert.match(model([d]).missed[0]!.allocationWarning!,/보류/);
+  d.timeline.pop();
+  d.timeline[6]!.payload={delivered:-1};
+  assert.equal(model([d]).current.visits.reduce((n,v)=>n+v.quantity,0),0);
+  assert.equal(model([partial("2026-09-09",110,50)]).current.quantity,0);
 });
 console.log(`Statistics: ${checks} groups + 600 mutation combinations passed`);

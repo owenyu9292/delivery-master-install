@@ -1,9 +1,11 @@
 import type { DayCalculation, DayRecord, ReportResult, TimelineEvent, ZoneCalculation } from "./types";
 import { getZoneKind } from "./zoneIdentity";
 
+interface ZoneFinish { label:string; assigned?:number; }
+
 export interface ReportOptions {
   missedClose?: string;
-  zoneFinishes?:ReadonlyMap<string,string>;
+  zoneFinishes?:ReadonlyMap<string,ZoneFinish>;
   title?: string;
   includeWarnings?: boolean;
 }
@@ -96,7 +98,7 @@ export function buildDailyReport(
 }
 
 // Display data shares the report's calculation and formatting, never stored on DayRecord.
-export function buildDailyReportView(day: DayRecord, calculation: DayCalculation, missedClose?:string, zoneFinishes?:ReadonlyMap<string,string>) {
+export function buildDailyReportView(day: DayRecord, calculation: DayCalculation, missedClose?:string, zoneFinishes?:ReportOptions["zoneFinishes"]) {
   const zones = getReportZones(day, calculation);
   const depart = firstEvent(day, "depart_jinjeop");
   const arrive = firstEvent(day, "arrive_cheongnyangni");
@@ -127,7 +129,9 @@ export function buildDailyReportView(day: DayRecord, calculation: DayCalculation
       const end = firstZoneEvent(day, zone.zoneId, "zone_end");
       const estimate=!end && zoneFinishes?.get(zone.zoneId);
       if(estimate) return {id:zone.zoneId,order:index+1,name:getZoneName(day,zone.zoneId),
-        count:"미입력",period:`${formatClock(start?.at)} ~ ${estimate}`,rows:[]};
+        count:estimate.assigned===undefined?"미배정":`${estimate.assigned}개`,
+        period:`${formatClock(start?.at)} ~ ${estimate.label}`,
+        rows:estimate.assigned===undefined?[]:[row("수량 기준","출발 잔량 배정")]};
       const sortingStart = firstZoneEvent(day, zone.zoneId, "sorting_start");
       const sortingEnd = firstZoneEvent(day, zone.zoneId, "sorting_end");
       const payload = end?.payload as Record<string, unknown> | undefined;
@@ -230,11 +234,12 @@ export function buildPreviewModel(
   };
 }
 
-function buildZoneDetailLines(dayRecord: DayRecord, zone: ZoneCalculation, index: number, estimate?:string): string[] {
+function buildZoneDetailLines(dayRecord: DayRecord, zone: ZoneCalculation, index: number, estimate?:ZoneFinish): string[] {
   const zoneName = getZoneName(dayRecord, zone.zoneId);
   const start = firstZoneEvent(dayRecord, zone.zoneId, "zone_start");
   const end = firstZoneEvent(dayRecord, zone.zoneId, "zone_end");
-  if(!end && estimate)return [`${index+1}구역 (${zoneName})`,`  시작 ${formatClock(start?.at)} ~ ${estimate}`,"  구역 수량 미입력"];
+  if(!end && estimate)return [`${index+1}구역 (${zoneName})`,`  시작 ${formatClock(start?.at)} ~ ${estimate.label}`,
+    estimate.assigned===undefined?"  구역 수량 미배정":`  배송 수량: ${estimate.assigned}개 (출발 잔량 배정)`];
   const sortingStart = firstZoneEvent(dayRecord, zone.zoneId, "sorting_start");
   const sortingEnd = firstZoneEvent(dayRecord, zone.zoneId, "sorting_end");
   const payload = end?.payload as Record<string, unknown> | undefined;

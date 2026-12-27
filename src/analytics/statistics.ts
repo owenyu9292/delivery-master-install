@@ -65,6 +65,65 @@ function sameElapsedEnd(start: string,end: string,previous:{start:string;end:str
   const length=Math.round((Date.parse(end)-Date.parse(start))/86400000);
   return [shiftStatsDate(previous.start,length),previous.end].sort()[0]!;
 }
+function mijuA(end:TimelineEvent) {
+  const p=payload(end);
+  if(nonnegative(p.aTotal))return p.aTotal;
+  const buildings=[p.building1Total,p.building2Total,p.building3Total];
+  if(buildings.every(nonnegative))return buildings.reduce((sum,n)=>sum+n,0);
+}
+
+// Only the temporary estimate and visits carry derived values. The departure
+// already includes all zones, so these figures must never increase day volume.
+function missedVolume(record:DayRecord, estimate:CloseEstimate) {
+  const visits:StatsVisit[]=[];
+  const result={visits,free:0,paid:0,separate:0};
+  const count=(n:unknown):n is number=>nonnegative(n)&&Number.isSafeInteger(n)&&n<=Number.MAX_SAFE_INTEGER/366;
+  const ids=new Set(record.zones.map(z=>z.id));
+  const uncertain=()=>{estimate.allocationWarning="구역 입력 확인 필요 · 잔량 배정 보류";return result;};
+  if(ids.size!==record.zones.length)return uncertain();
+  let invalid=record.timeline.some(e=>
+    (["zone_start","delivery_start","zone_end"].includes(e.type)&&(!e.zoneId||!ids.has(e.zoneId)))||
+    (e.type==="helper_add" && payload(e).quantity!==undefined&&!count(payload(e).quantity)));
+  let calculation;
+  try{calculation=calculateDay(record);}catch{return uncertain();}
+  const t=calculation.totals;
+  result.separate=(t.helperFreeCount??0)+(t.helperPaidCount??0);
+  result.free=(t.helperFreeCount??0)+(t.helperZoneFreeCount??0);
+  result.paid=(t.helperPaidCount??0)+(t.helperZonePaidCount??0);
+  if(![result.separate,result.free,result.paid].every(count))return uncertain();
+  for(const zone of record.zones){
+    const events=record.timeline.filter(e=>e.zoneId===zone.id);
+    const starts=events.filter(e=>e.type==="zone_start"),ends=events.filter(e=>e.type==="zone_end");
+    if(starts.length>1||(!starts.length&&events.some(e=>e.type==="delivery_start")))invalid=true;
+    if(!ends.length)continue; // planned zones never receive an automatic share
+    const end=ends[0]!,p=payload(end);
+    const calc=calculation.zones.find(c=>c.zoneId===zone.id);
+    if(ends.length!==1||!calc||!count(p.delivered??p.total)||!count(calc.counts.delivered)){
+      invalid=true;
+      continue;
+    }
+    const quantity=p.delivered===undefined?Number(p.total):calc.counts.delivered;
+    const kind=getZoneKind(zone), a=mijuA(end), b=p.restTotal??p.bTotal;
+    const split=kind==="miju"&&count(a)&&a<=quantity&&(b===undefined||b===quantity-a);
+    visits.push({kind,name:zone.name,quantity,numerator:0,...(split?{a,b:quantity-a}:{})});
+  }
+  if(invalid)return uncertain();
+  // In-zone helpers are a subset of the delivered count. Only separate
+  // deliveries reduce the remainder a second time.
+  const remaining=estimate.expected-result.separate-visits.reduce((sum,v)=>sum+v.quantity,0);
+  if(remaining<0){
+    estimate.allocationWarning=`입력이 출발 수량보다 ${-remaining}개 많아요. 구역 수량을 확인하세요.`;
+  }else if(estimate.zones.length===1){
+    const open=estimate.zones[0]!;
+    const zone=record.zones.find(z=>z.id===open.id)!;
+    open.assigned=remaining;
+    visits.push({kind:getZoneKind(zone),name:zone.name,quantity:remaining,numerator:0});
+  }else if(remaining){
+    estimate.allocationWarning=`미배정 ${remaining}개 · 미완료 구역 ${estimate.zones.length}곳`;
+  }
+  return result;
+}
+
 function inspect(history: readonly DayRecord[],today: string) {
   const issues:StatsIssue[]=[],byDate=new Map<string,DayRecord>(),pending:string[]=[];
   for(const record of history){
@@ -145,8 +204,7 @@ function inspect(history: readonly DayRecord[],today: string) {
       const end=record.timeline.find(e=>e.zoneId===z.id&&e.type==="zone_end");
       if(!end){if(record.timeline.some(e=>e.zoneId===z.id&&e.type==="zone_start")){reliable=false;add("unfinished","시작한 구역 미완료");}continue;}
       const calc=calculation.zones.find(c=>c.zoneId===z.id)!;
-      const p=payload(end),a=nonnegative(p.aTotal)?p.aTotal:
-        [p.building1Total,p.building2Total,p.building3Total].every(nonnegative)?Number(p.building1Total)+Number(p.building2Total)+Number(p.building3Total):undefined;
+      const a=mijuA(end);
       const validA=a!==undefined&&a<=calc.counts.delivered;
       if(getZoneKind(z)==="miju"&&a!==undefined&&!validA)add("miju","미주 A 수량이 전체 초과 · 상세 제외");
       visits.push({kind:getZoneKind(z),name:z.name,quantity:calc.counts.delivered,minutes:calc.efficiencyPerHour===undefined?undefined:calc.deliveryMinutes,
@@ -202,14 +260,15 @@ function inspect(history: readonly DayRecord[],today: string) {
   const missed: CloseEstimate[]=[];
   for(const date of pending){
     if(date>=today || duplicates.has(date))continue;
-    const estimate=estimateClose(byDate.get(date)!,samples,byDate);
+    const record=byDate.get(date)!;
+    const estimate=estimateClose(record,samples,byDate);
     if(!estimate)continue;
+    const volume=missedVolume(record,estimate);
+    if(estimate.allocationWarning)issues.push({date,code:"allocation",label:estimate.allocationWarning});
     missed.push(estimate);
-    // A missed finish supplies one day's volume only. Partial zones are already
-    // included in the departure count and cannot establish a rate or a scan gap.
+    // No minutes, measured rates, clock averages or scan gaps on a missed day.
     days.push({date,quantity:estimate.expected,expected:estimate.expected,
-      failed:0,extra:0,numerator:0,auto:false,free:0,paid:0,separate:0,
-      helperUncounted:0,visits:[]});
+      failed:0,extra:0,numerator:0,auto:false,helperUncounted:0,...volume});
   }
   if(missed.length)days.sort((a,b)=>a.date.localeCompare(b.date));
   return {days,issues,pending,missed,samples};

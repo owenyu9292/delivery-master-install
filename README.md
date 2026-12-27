@@ -2,9 +2,9 @@
 
 # delivery-master-install
 
-[Android v41.1 설치판](https://github.com/owenyu9292/delivery-master-install/releases/tag/v41.1) · [업데이트 방법](downloads/README.md)
+[Android v41.2 설치판](https://github.com/owenyu9292/delivery-master-install/releases/tag/v41.2) · [업데이트 방법](downloads/README.md)
 
-v41.1은 마감 누락일의 출발 수량을 배송 실적에 한 번 집계하고, 같은 구역의 실제 작업 시간으로 미완료 구역의 완료 시각을 보완합니다. [v41.1 동작 및 검수 기록](VERIFICATION_v41.1.md)을 참고하세요.
+v41.2는 마감 누락일에도 완료 구역의 수량과 미완료 구역의 출발 잔량을 구역별 실적과 비율에 반영합니다. 추정 시간은 실측 통계에서 계속 제외합니다. [v41.2 동작 및 검수 기록](VERIFICATION_v41.2.md)을 참고하세요.
 
 Android 빌드는 `npm run build` 후 `npx cap sync android`로 플러그인 등록 파일을 생성하고 android 폴더에서 `gradlew --offline --no-daemon assembleDebug lintDebug`를 실행합니다. 웹 파일만 복사하면 깨끗한 작업 폴더에서 SQLite 연결이 누락될 수 있습니다.
 

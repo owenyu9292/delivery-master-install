@@ -2,11 +2,11 @@
 
 ## 현재 공개판
 
-[GitHub v41.1 릴리스 페이지](https://github.com/owenyu9292/delivery-master-install/releases/tag/v41.1)의 Assets에서 `DeliveryMaster-v41.1-debug.apk`를 받습니다. 직접 APK 링크 대신 이 페이지를 사용합니다.
+[GitHub v41.2 릴리스 페이지](https://github.com/owenyu9292/delivery-master-install/releases/tag/v41.2)의 Assets에서 `DeliveryMaster-v41.2-debug.apk`를 받습니다.
 
-- versionCode15 / versionName0.2.41, 화면 v41.1.
-- SHA256: `54EE09401702F3B46FBF59063D773029ABBF3131636B51C9315760BD7E111E22`.
-- 로컬 USB 설치용 최종 파일: `.release-artifacts/DeliveryMaster-v41.1-debug.apk`.
+- Android versionCode 16, versionName 0.2.42, 화면 v41.2.
+- SHA-256 `3023BE295DD43D1EDD12A97D7D37E857BDD848AFB849F97D4E85E3E509B28759`
+- 로컬 USB 설치 파일 `.release-artifacts/DeliveryMaster-v41.2-debug.apk`
 - 기존 앱 삭제 없이 업데이트합니다. 이 폴더에 남아 있는 v31~v38 파일은 과거 보관본이며 최신 배포 파일이 아닙니다.
 
 ## 과거 v31 보관 기록

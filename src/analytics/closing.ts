@@ -9,6 +9,7 @@ export interface CloseSample {
 }
 export interface CloseEstimate {
   zones: ZoneEstimate[];
+  allocationWarning?: string;
   date: string;
   expected: number;
   samples: CloseSample[];
@@ -22,6 +23,8 @@ export interface CloseEstimate {
 export interface ZoneEstimate {
   id:string;
   name:string;
+  // A display-only remainder, never a saved zone_end or a time sample.
+  assigned?:number;
   fromDelivery:boolean;
   samples:{date:string; minutes:number}[];
   average?:number;

@@ -1,8 +1,8 @@
-import { buildDailyReportView } from "../domain/reportBuilder";
+import { buildDailyReportView, type ReportOptions } from "../domain/reportBuilder";
 import type { DayCalculation, DayRecord } from "../domain/types";
 import { fieldEscape as e, fieldIcon } from "./fieldView";
 
-export function renderDailyReport(day: DayRecord, calculation: DayCalculation, copy = false, missedClose?:string, zoneFinishes?:ReadonlyMap<string,string>): string {
+export function renderDailyReport(day: DayRecord, calculation: DayCalculation, copy = false, missedClose?:string, zoneFinishes?:ReportOptions["zoneFinishes"]): string {
   const view = buildDailyReportView(day, calculation, missedClose,zoneFinishes);
   const rows = (items: { label: string; value: string }[]) => `<dl class="report-facts">${items.map(item =>
     `<div><dt>${e(item.label)}</dt><dd>${e(item.value)}</dd></div>`).join("")}</dl>`;

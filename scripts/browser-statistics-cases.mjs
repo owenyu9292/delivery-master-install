@@ -115,6 +115,10 @@ export async function runStatisticsChecks({ev,send,seed,fixture,read,click,tab,u
   await click('[data-action="report-prev"]');await click('[data-action="report-prev"]');
   assert.equal(await ev('document.querySelector("[data-report-picker]").value'),shift(-3));
   assert(await ev('document.querySelector(".report-zone").textContent.includes("추정 완료 11:00")'));
+  assert.equal(await ev('document.querySelector(".report-zone-count").textContent'),"96개");
+  assert(await ev('document.querySelector(".report-zone").textContent.includes("출발 잔량 배정")'));
+  await click('.report-heading [data-action="copy-report"]');
+  assert((await ev('window.__pastCopy')).includes("96개 (출발 잔량 배정)"));
   assert.equal(await ev('document.querySelector("[data-report=total]").textContent'),"96개");
   await click('[data-action="report-prev"]');
   assert.equal(await ev('document.querySelector("[data-report-picker]").value'),shift(-8));
